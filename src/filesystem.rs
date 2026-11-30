@@ -7790,13 +7790,13 @@ mod tests {
             )
         };
         let undo = rename().rename_undo.unwrap();
-        fs::write(&current, b"modified").unwrap();
+        fs::write(&current, b"modified-content").unwrap();
         assert_eq!(
             perform(&undo.action()).unwrap_err().kind(),
             io::ErrorKind::InvalidData
         );
         assert!(!original.exists());
-        assert_eq!(fs::read(&current).unwrap(), b"modified");
+        assert_eq!(fs::read(&current).unwrap(), b"modified-content");
 
         // A replacement inode with identical bytes must not be renamed back.
         let held = File::open(&current).unwrap();
