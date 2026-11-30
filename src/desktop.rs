@@ -7,7 +7,7 @@ use std::{
     path::PathBuf,
     sync::mpsc::{self, Receiver, SyncSender},
 };
-use zbus::{blocking::Connection, fdo};
+use zbus::{Connection, fdo};
 
 pub const BUS_NAME: &str = "org.freedesktop.FileManager1";
 const MAX_LOCATIONS: usize = 32;
@@ -92,20 +92,22 @@ impl Service {
         let (ready_sender, ready) = mpsc::channel();
         let context = context.clone();
         std::thread::spawn(move || {
-            let result = (|| {
-                let connection = zbus::blocking::connection::Builder::session()?
+            let result = zbus::block_on(async {
+                let connection = zbus::connection::Builder::session()
                     .serve_at(
                         "/org/freedesktop/FileManager1",
                         FileManager {
                             sender,
                             context: context.clone(),
                         },
-                    )?
-                    .build()?;
+                    )
+                    .build()
+                    .await?;
                 connection
-                    .request_name_with_flags(BUS_NAME, fdo::RequestNameFlags::DoNotQueue.into())?;
+                    .request_name_with_flags(BUS_NAME, fdo::RequestNameFlags::DO_NOT_QUEUE)
+                    .await?;
                 Ok(connection)
-            })();
+            });
             let _ = ready_sender.send(result.map_err(|error: zbus::Error| error.to_string()));
             context.request_repaint();
         });
@@ -165,26 +167,27 @@ mod tests {
             .recv_timeout(std::time::Duration::from_secs(5))
             .unwrap()
             .unwrap();
-        let client = Connection::session().unwrap();
-        let proxy = zbus::blocking::Proxy::new(
-            &client,
-            BUS_NAME,
-            "/org/freedesktop/FileManager1",
-            BUS_NAME,
-        )
-        .unwrap();
-        proxy
-            .call::<_, _, ()>("ShowItems", &(vec!["file:///tmp/a%20b"], "test-startup"))
-            .unwrap();
-        assert_eq!(
-            service.requests.recv().unwrap(),
-            Request::Items(vec!["/tmp/a b".into()])
-        );
-        assert!(
+        zbus::block_on(async {
+            let client = Connection::session().await.unwrap();
+            let proxy =
+                zbus::Proxy::new(&client, BUS_NAME, "/org/freedesktop/FileManager1", BUS_NAME)
+                    .await
+                    .unwrap();
             proxy
-                .call::<_, _, ()>("ShowItems", &(vec!["smb://server/share"], ""))
-                .is_err()
-        );
+                .call::<_, _, ()>("ShowItems", &(vec!["file:///tmp/a%20b"], "test-startup"))
+                .await
+                .unwrap();
+            assert_eq!(
+                service.requests.recv().unwrap(),
+                Request::Items(vec!["/tmp/a b".into()])
+            );
+            assert!(
+                proxy
+                    .call::<_, _, ()>("ShowItems", &(vec!["smb://server/share"], ""))
+                    .await
+                    .is_err()
+            );
+        });
         service.connection = Some(connection);
         let second = Service::start(&egui::Context::default());
         assert!(
