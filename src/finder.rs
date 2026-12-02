@@ -137,20 +137,45 @@ pub fn toolbar(
     let compact = ui.available_width() < 660.0;
     egui::Frame::new()
         .fill(theme.palette.chrome())
-        .inner_margin(egui::Margin::symmetric(7, 5))
+        .inner_margin(egui::Margin::symmetric(10, 6))
         .show(ui, |ui| {
+            let bar = ui.max_rect();
+            ui.painter().line_segment(
+                [bar.left_bottom(), bar.right_bottom()],
+                Stroke::new(1.0, theme.palette.border()),
+            );
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 5.0;
+                ui.spacing_mut().item_spacing.x = 4.0;
                 if nav(ui, theme, "<", state.back, "Back (Alt+Left)") {
                     chosen = Some(FinderAction::Back);
                 }
                 if nav(ui, theme, ">", state.forward, "Forward (Alt+Right)") {
                     chosen = Some(FinderAction::Forward);
                 }
-                ui.add_space(7.0);
+                ui.add_space(6.0);
+                // Authentic macOS Finder folder proxy icon beside the current folder title.
+                let (proxy_rect, _) = ui.allocate_exact_size(Vec2::new(16.0, 14.0), Sense::hover());
+                let pp = ui.painter();
+                let blue = Color32::from_rgb(76, 165, 240);
+                pp.rect_filled(
+                    Rect::from_min_max(
+                        proxy_rect.min + Vec2::new(0.5, 1.0),
+                        proxy_rect.min + Vec2::new(7.5, 4.5),
+                    ),
+                    1,
+                    Color32::from_rgb(54, 142, 222),
+                );
+                pp.rect_filled(
+                    Rect::from_min_max(
+                        proxy_rect.min + Vec2::new(0.5, 3.2),
+                        proxy_rect.max - Vec2::new(0.5, 0.5),
+                    ),
+                    2,
+                    blue,
+                );
                 ui.label(
                     egui::RichText::new(short_title(title, if compact { 20 } else { 52 }))
-                        .size(16.0)
+                        .size(15.0)
                         .strong()
                         .color(theme.palette.text()),
                 );
@@ -177,27 +202,37 @@ pub fn toolbar(
                         ) {
                             chosen = Some(FinderAction::QuickLook);
                         }
-                        ui.separator();
-                        if glyph_button(
-                            ui,
-                            theme,
-                            ToolbarGlyph::List,
-                            true,
-                            !state.grid,
-                            "List view",
-                        ) {
-                            chosen = Some(FinderAction::List);
-                        }
-                        if glyph_button(
-                            ui,
-                            theme,
-                            ToolbarGlyph::Grid,
-                            true,
-                            state.grid,
-                            "Icon view",
-                        ) {
-                            chosen = Some(FinderAction::Grid);
-                        }
+                        ui.add_space(4.0);
+                        // Authentic macOS Finder segmented view control capsule.
+                        egui::Frame::new()
+                            .fill(Color32::from_rgb(232, 234, 238))
+                            .corner_radius(7)
+                            .inner_margin(egui::Margin::same(2))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 2.0;
+                                    if glyph_button(
+                                        ui,
+                                        theme,
+                                        ToolbarGlyph::List,
+                                        true,
+                                        !state.grid,
+                                        "List view",
+                                    ) {
+                                        chosen = Some(FinderAction::List);
+                                    }
+                                    if glyph_button(
+                                        ui,
+                                        theme,
+                                        ToolbarGlyph::Grid,
+                                        true,
+                                        state.grid,
+                                        "Icon view",
+                                    ) {
+                                        chosen = Some(FinderAction::Grid);
+                                    }
+                                });
+                            });
                     }
                 });
             });
@@ -285,13 +320,18 @@ fn short_title(title: &str, max: usize) -> String {
 }
 
 fn nav(ui: &mut egui::Ui, theme: &Theme, glyph: &str, enabled: bool, tooltip: &str) -> bool {
+    let ink = if enabled {
+        theme.palette.text()
+    } else {
+        theme.palette.muted().gamma_multiply(0.45)
+    };
     ui.add_enabled(
         enabled,
-        egui::Button::new(egui::RichText::new(glyph).size(16.0).strong())
-            .min_size(Vec2::new(30.0, 28.0))
-            .fill(Color32::from_rgb(249, 250, 252))
-            .stroke(Stroke::new(1.0, theme.palette.border()))
-            .corner_radius(7),
+        egui::Button::new(egui::RichText::new(glyph).size(16.0).color(ink))
+            .min_size(Vec2::new(26.0, 26.0))
+            .fill(Color32::TRANSPARENT)
+            .stroke(Stroke::NONE)
+            .corner_radius(6),
     )
     .on_hover_text(tooltip)
     .clicked()
@@ -307,35 +347,36 @@ fn glyph_button(
 ) -> bool {
     let (rect, response) = ui
         .add_enabled_ui(enabled, |ui| {
-            ui.allocate_exact_size(Vec2::new(31.0, 28.0), Sense::click())
+            ui.allocate_exact_size(Vec2::new(30.0, 24.0), Sense::click())
         })
         .inner;
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, tooltip));
     let painter = ui.painter().with_clip_rect(rect);
-    painter.rect_filled(
-        rect.shrink(0.5),
-        7,
-        if selected {
-            theme.palette.selection()
-        } else if response.hovered() || response.has_focus() {
-            Color32::WHITE
-        } else {
-            Color32::from_rgb(248, 249, 251)
-        },
-    );
-    painter.rect_stroke(
-        rect.shrink(0.5),
-        7,
-        Stroke::new(
-            1.0,
-            if selected {
-                theme.palette.accent()
-            } else {
-                theme.palette.border()
-            },
-        ),
-        egui::StrokeKind::Inside,
-    );
+    let fill = if selected {
+        Color32::WHITE
+    } else if response.hovered() || response.has_focus() {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 165)
+    } else {
+        Color32::TRANSPARENT
+    };
+    if fill != Color32::TRANSPARENT {
+        painter.rect_filled(rect.shrink(0.5), 5, fill);
+    }
+    if selected {
+        painter.rect_stroke(
+            rect.shrink(0.5),
+            5,
+            Stroke::new(0.8, Color32::from_rgba_unmultiplied(0, 0, 0, 26)),
+            egui::StrokeKind::Inside,
+        );
+    } else if response.has_focus() {
+        painter.rect_stroke(
+            rect.shrink(0.5),
+            5,
+            Stroke::new(1.0, theme.palette.accent()),
+            egui::StrokeKind::Inside,
+        );
+    }
     let center = rect.center();
     let ink = if enabled {
         theme.palette.text()
@@ -462,6 +503,7 @@ pub enum FinderNavIcon {
     Computer,
     Network,
     Favorite,
+    Trash,
 }
 
 pub fn sidebar_link(
@@ -590,6 +632,24 @@ fn paint_nav_icon(p: &Painter, c: Pos2, icon: FinderNavIcon, ink: Color32) {
             p.circle_stroke(c, 8.0, Stroke::new(1.6, ink));
             p.line_segment([at(-8.0, 0.0), at(8.0, 0.0)], Stroke::new(1.5, ink));
             p.line_segment([at(0.0, -8.0), at(0.0, 8.0)], Stroke::new(1.5, ink));
+        }
+        FinderNavIcon::Trash => {
+            // macOS Finder SF-Symbol trash icon: crisp lid, handle, slender bin with 2 lines.
+            p.line_segment([at(-7.0, -5.0), at(7.0, -5.0)], Stroke::new(1.6, ink));
+            p.rect_stroke(
+                Rect::from_min_max(at(-2.8, -8.0), at(2.8, -5.0)),
+                1,
+                Stroke::new(1.5, ink),
+                egui::StrokeKind::Inside,
+            );
+            p.rect_stroke(
+                Rect::from_min_max(at(-5.6, -5.0), at(5.6, 8.0)),
+                2,
+                Stroke::new(1.6, ink),
+                egui::StrokeKind::Inside,
+            );
+            p.line_segment([at(-2.0, -2.0), at(-2.0, 5.2)], Stroke::new(1.3, ink));
+            p.line_segment([at(2.0, -2.0), at(2.0, 5.2)], Stroke::new(1.3, ink));
         }
     }
 }

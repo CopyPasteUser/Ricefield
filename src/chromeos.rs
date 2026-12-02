@@ -121,7 +121,7 @@ pub fn toolbar(
     let compact = ui.available_width() < 610.0;
     egui::Frame::new()
         .fill(theme.palette.chrome())
-        .inner_margin(egui::Margin::symmetric(6, 4))
+        .inner_margin(egui::Margin::symmetric(10, 6))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
@@ -132,6 +132,7 @@ pub fn toolbar(
                             egui::Button::new(egui::RichText::new(glyph).size(19.0))
                                 .min_size(Vec2::new(31.0, 31.0))
                                 .corner_radius(16)
+                                .stroke(Stroke::NONE)
                                 .fill(Color32::TRANSPARENT),
                         )
                         .on_hover_text(state.label(action))
@@ -140,18 +141,74 @@ pub fn toolbar(
                         selected = Some(action);
                     }
                 }
-                ui.separator();
+                // Authentic ChromeOS Files circular blue folder app badge.
+                let (badge_rect, _) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::hover());
+                let bp = ui.painter();
+                bp.circle_filled(badge_rect.center(), 11.0, theme.palette.accent());
+                let bc = badge_rect.center();
+                bp.rect_filled(
+                    Rect::from_min_max(bc + Vec2::new(-5.5, -4.0), bc + Vec2::new(-0.5, -1.5)),
+                    1,
+                    Color32::WHITE,
+                );
+                bp.rect_filled(
+                    Rect::from_min_max(bc + Vec2::new(-5.5, -2.0), bc + Vec2::new(5.5, 4.5)),
+                    1,
+                    Color32::WHITE,
+                );
                 ui.label(
                     egui::RichText::new("Files")
-                        .size(17.0)
+                        .size(16.0)
                         .strong()
                         .color(theme.palette.text()),
                 );
                 ui.label(
-                    egui::RichText::new(short_title(title, if compact { 12 } else { 36 }))
-                        .size(13.0)
+                    egui::RichText::new("›")
+                        .size(15.0)
                         .color(theme.palette.muted()),
                 );
+                ui.label(
+                    egui::RichText::new(short_title(title, if compact { 12 } else { 36 }))
+                        .size(14.0)
+                        .color(theme.palette.text()),
+                );
+                if state.selection > 0 && !compact {
+                    ui.add_space(6.0);
+                    // Authentic ChromeOS Files contextual selection pill.
+                    egui::Frame::new()
+                        .fill(theme.palette.selection())
+                        .corner_radius(14)
+                        .inner_margin(egui::Margin::symmetric(10, 3))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                ui.label(
+                                    egui::RichText::new(format!("{} selected", state.selection))
+                                        .size(12.0)
+                                        .strong()
+                                        .color(theme.palette.accent()),
+                                );
+                                if ui
+                                    .add(
+                                        egui::Button::new(egui::RichText::new("Copy").size(12.0))
+                                            .frame(false),
+                                    )
+                                    .clicked()
+                                {
+                                    selected = Some(FilesAction::Copy);
+                                }
+                                if ui
+                                    .add(
+                                        egui::Button::new(egui::RichText::new("Trash").size(12.0))
+                                            .frame(false),
+                                    )
+                                    .clicked()
+                                {
+                                    selected = Some(FilesAction::Trash);
+                                }
+                            });
+                        });
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     more_menu(ui, state, &mut selected);
                     if !compact {
@@ -161,13 +218,18 @@ pub fn toolbar(
                         if toggle(ui, theme, state, FilesAction::Grid) {
                             selected = Some(FilesAction::Grid);
                         }
-                        ui.separator();
+                        ui.add_space(4.0);
                         if ui
                             .add_enabled(
                                 state.local,
-                                egui::Button::new("+ New folder")
-                                    .corner_radius(16)
-                                    .fill(theme.palette.selection()),
+                                egui::Button::new(
+                                    egui::RichText::new("+ New folder")
+                                        .color(theme.palette.accent())
+                                        .strong(),
+                                )
+                                .corner_radius(16)
+                                .stroke(Stroke::NONE)
+                                .fill(theme.palette.selection()),
                             )
                             .clicked()
                         {
@@ -353,6 +415,7 @@ pub enum FilesNavIcon {
     Network,
     Drive,
     Shortcut,
+    Trash,
 }
 
 pub fn sidebar_link(
@@ -386,9 +449,18 @@ pub fn sidebar_response(
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
     let p = ui.painter().with_clip_rect(rect);
     if active || response.hovered() || response.has_focus() {
+        let drawer_pill = egui::CornerRadius {
+            nw: 0,
+            sw: 0,
+            ne: 18,
+            se: 18,
+        };
         p.rect_filled(
-            rect.shrink(1.0),
-            16,
+            Rect::from_min_max(
+                rect.left_top() + Vec2::new(0.0, 1.0),
+                rect.right_bottom() - Vec2::new(4.0, 1.0),
+            ),
+            drawer_pill,
             if active {
                 theme.palette.selection()
             } else {
@@ -483,6 +555,24 @@ fn paint_nav_icon(p: &Painter, c: Pos2, icon: FilesNavIcon, ink: Color32) {
                 egui::StrokeKind::Inside,
             );
             p.circle_filled(at(4.0, 3.0), 1.5, ink);
+        }
+        FilesNavIcon::Trash => {
+            // Material 3 outline trash can: lid, handle, tapered body, two vertical ribs.
+            p.line_segment([at(-6.5, -5.0), at(6.5, -5.0)], Stroke::new(1.7, ink));
+            p.rect_stroke(
+                Rect::from_min_max(at(-2.5, -7.5), at(2.5, -5.0)),
+                1,
+                Stroke::new(1.4, ink),
+                egui::StrokeKind::Inside,
+            );
+            p.rect_stroke(
+                Rect::from_min_max(at(-5.2, -5.0), at(5.2, 7.5)),
+                2,
+                Stroke::new(1.6, ink),
+                egui::StrokeKind::Inside,
+            );
+            p.line_segment([at(-1.8, -2.0), at(-1.8, 4.5)], Stroke::new(1.3, ink));
+            p.line_segment([at(1.8, -2.0), at(1.8, 4.5)], Stroke::new(1.3, ink));
         }
     }
 }

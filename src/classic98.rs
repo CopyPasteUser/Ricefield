@@ -131,8 +131,40 @@ pub fn toolbar(ui: &mut egui::Ui, state: ClassicContext) -> Option<ClassicAction
         .fill(Color32::from_rgb(192, 192, 192))
         .inner_margin(egui::Margin::symmetric(5, 3))
         .show(ui, |ui| {
+            let bar_rect = ui.max_rect();
+            ui.painter().line_segment(
+                [bar_rect.left_top(), bar_rect.right_top()],
+                Stroke::new(1.0, Color32::WHITE),
+            );
+            ui.painter().line_segment(
+                [bar_rect.left_bottom(), bar_rect.right_bottom()],
+                Stroke::new(1.0, Color32::from_gray(128)),
+            );
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
+                // Authentic Win98 Rebar drag-handle gripper on the left of the toolbar.
+                let (grip_rect, _) = ui.allocate_exact_size(
+                    Vec2::new(7.0, if compact { 28.0 } else { 42.0 }),
+                    Sense::hover(),
+                );
+                let gp = ui.painter();
+                for dx in [1.0, 4.0] {
+                    let x = grip_rect.left() + dx;
+                    gp.line_segment(
+                        [
+                            Pos2::new(x, grip_rect.top() + 2.0),
+                            Pos2::new(x, grip_rect.bottom() - 2.0),
+                        ],
+                        Stroke::new(1.0, Color32::WHITE),
+                    );
+                    gp.line_segment(
+                        [
+                            Pos2::new(x + 1.0, grip_rect.top() + 2.0),
+                            Pos2::new(x + 1.0, grip_rect.bottom() - 2.0),
+                        ],
+                        Stroke::new(1.0, Color32::from_gray(128)),
+                    );
+                }
                 for (action, glyph) in [
                     (ClassicAction::Back, ClassicGlyph::Back),
                     (ClassicAction::Forward, ClassicGlyph::Forward),
@@ -238,26 +270,37 @@ fn toolbar_item(
         egui::WidgetInfo::labeled(egui::Role::Button, enabled, state.label(action))
     });
     let painter = ui.painter().with_clip_rect(response.rect);
-    if response.hovered() || response.has_focus() || state.active(action) {
+    let sunken = state.active(action) || response.is_pointer_button_down_on();
+    if sunken || response.hovered() || response.has_focus() {
         let rect = response.rect.shrink(0.5);
+        if sunken {
+            painter.rect_filled(rect, 0, Color32::from_rgb(214, 214, 214));
+        }
+        let (top_left, bottom_right) = if sunken {
+            (Color32::from_gray(96), Color32::WHITE)
+        } else {
+            (Color32::WHITE, Color32::from_gray(96))
+        };
         painter.line_segment(
             [rect.left_top(), rect.right_top()],
-            Stroke::new(1.0, Color32::WHITE),
+            Stroke::new(1.0, top_left),
         );
         painter.line_segment(
             [rect.left_top(), rect.left_bottom()],
-            Stroke::new(1.0, Color32::WHITE),
+            Stroke::new(1.0, top_left),
         );
         painter.line_segment(
             [rect.right_top(), rect.right_bottom()],
-            Stroke::new(1.0, Color32::from_gray(79)),
+            Stroke::new(1.0, bottom_right),
         );
         painter.line_segment(
             [rect.left_bottom(), rect.right_bottom()],
-            Stroke::new(1.0, Color32::from_gray(79)),
+            Stroke::new(1.0, bottom_right),
         );
     }
-    let icon_center = response.rect.center() + Vec2::new(0.0, if show_label { -9.0 } else { 0.0 });
+    let shift = if sunken { 1.0 } else { 0.0 };
+    let icon_center =
+        response.rect.center() + Vec2::new(shift, if show_label { -9.0 + shift } else { shift });
     paint_toolbar_glyph(
         &painter,
         icon_center,
@@ -349,12 +392,14 @@ fn paint_toolbar_glyph(p: &Painter, c: Pos2, glyph: ClassicGlyph, opacity: f32) 
             );
         }
         ClassicGlyph::Delete => {
-            p.rect_filled(
-                Rect::from_min_max(at(-6.0, -4.0), at(6.0, 8.0)),
-                1,
-                Color32::from_rgb(173, 181, 190).gamma_multiply(opacity),
+            // Iconic Windows 98 Explorer red 'X' delete glyph.
+            let red = Color32::from_rgb(196, 28, 28).gamma_multiply(opacity);
+            p.line_segment([at(-6.0, -6.0), at(6.0, 6.0)], Stroke::new(3.2, red));
+            p.line_segment([at(6.0, -6.0), at(-6.0, 6.0)], Stroke::new(3.2, red));
+            p.line_segment(
+                [at(-6.0, -6.0), at(6.0, 6.0)],
+                Stroke::new(1.0, Color32::from_rgb(122, 12, 12).gamma_multiply(opacity)),
             );
-            p.line_segment([at(-8.0, -6.0), at(8.0, -6.0)], Stroke::new(2.2, ink));
         }
         ClassicGlyph::Info => {
             p.rect_filled(
@@ -434,6 +479,7 @@ pub enum TreeIcon {
     Disk,
     Network,
     Favorite,
+    Trash,
 }
 
 pub fn tree_link(ui: &mut egui::Ui, label: &str, active: bool, icon: TreeIcon) -> egui::Response {
@@ -443,9 +489,33 @@ pub fn tree_link(ui: &mut egui::Ui, label: &str, active: bool, icon: TreeIcon) -
     );
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
     let p = ui.painter().with_clip_rect(rect);
-    if active || response.hovered() || response.has_focus() {
+    // Subtle Win98 dotted tree-view connector line on the left margin.
+    let dot_color = Color32::from_gray(142);
+    let tree_x = rect.left() + 4.0;
+    for dy in (2..22).step_by(3) {
         p.rect_filled(
-            rect.shrink(1.0),
+            Rect::from_min_size(Pos2::new(tree_x, rect.top() + dy as f32), Vec2::splat(1.0)),
+            0,
+            dot_color,
+        );
+    }
+    for dx in (0..6).step_by(2) {
+        p.rect_filled(
+            Rect::from_min_size(
+                Pos2::new(tree_x + dx as f32, rect.center().y),
+                Vec2::splat(1.0),
+            ),
+            0,
+            dot_color,
+        );
+    }
+    if active || response.hovered() || response.has_focus() {
+        let highlight = Rect::from_min_max(
+            Pos2::new(rect.left() + 10.0, rect.top() + 1.0),
+            Pos2::new(rect.right() - 1.0, rect.bottom() - 1.0),
+        );
+        p.rect_filled(
+            highlight,
             0,
             if active {
                 Color32::from_rgb(0, 0, 128)
@@ -454,7 +524,7 @@ pub fn tree_link(ui: &mut egui::Ui, label: &str, active: bool, icon: TreeIcon) -
             },
         );
     }
-    let icon_at = rect.left_center() + Vec2::new(16.0, 0.0);
+    let icon_at = rect.left_center() + Vec2::new(20.0, 0.0);
     let at = |x: f32, y: f32| icon_at + Vec2::new(x, y);
     match icon {
         TreeIcon::Home | TreeIcon::Folder | TreeIcon::Favorite => {
@@ -506,9 +576,42 @@ pub fn tree_link(ui: &mut egui::Ui, label: &str, active: bool, icon: TreeIcon) -
                 Stroke::new(1.2, Color32::from_gray(55)),
             );
         }
+        TreeIcon::Trash => {
+            // Classic Windows 98 Recycle Bin: crisp grey/white basket with green recycle triangle.
+            let body = Rect::from_min_max(at(-6.0, -4.0), at(6.0, 7.0));
+            p.rect_filled(body, 0, Color32::from_gray(228));
+            p.rect_stroke(
+                body,
+                0,
+                Stroke::new(1.0, Color32::from_gray(72)),
+                egui::StrokeKind::Inside,
+            );
+            p.rect_filled(
+                Rect::from_min_max(at(-7.5, -6.5), at(7.5, -4.0)),
+                0,
+                Color32::from_gray(196),
+            );
+            p.rect_stroke(
+                Rect::from_min_max(at(-7.5, -6.5), at(7.5, -4.0)),
+                0,
+                Stroke::new(1.0, Color32::from_gray(72)),
+                egui::StrokeKind::Inside,
+            );
+            // Inner lid highlight & green recycling triangle emblem.
+            p.line_segment(
+                [at(-6.5, -5.5), at(6.5, -5.5)],
+                Stroke::new(1.0, Color32::WHITE),
+            );
+            p.add(egui::Shape::convex_polygon(
+                vec![at(0.0, -2.0), at(3.5, 4.0), at(-3.5, 4.0)],
+                Color32::from_rgb(36, 146, 62),
+                Stroke::new(0.8, Color32::from_rgb(18, 92, 36)),
+            ));
+            p.circle_filled(at(0.0, 1.8), 1.2, Color32::from_gray(228));
+        }
     }
     p.text(
-        rect.left_center() + Vec2::new(31.0, 0.0),
+        rect.left_center() + Vec2::new(35.0, 0.0),
         Align2::LEFT_CENTER,
         label,
         FontId::proportional(12.5),

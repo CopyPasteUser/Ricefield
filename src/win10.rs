@@ -316,19 +316,32 @@ pub fn ribbon(
                         } else {
                             theme.palette.text()
                         })
-                        .strong(),
+                        .size(12.2),
                 )
                 .fill(if selected {
                     theme.palette.panel()
                 } else {
                     theme.palette.chrome()
                 })
+                .corner_radius(egui::CornerRadius::ZERO)
                 .stroke(if selected {
                     Stroke::new(1.0, theme.palette.border())
                 } else {
                     Stroke::NONE
                 });
-                if ui.add_sized([62.0, 26.0], button).clicked() {
+                let response = ui.add_sized([64.0, 26.0], button);
+                if selected {
+                    // Seamlessly merge active Ribbon tab into the panel below (Win10 Explorer style).
+                    let r = response.rect;
+                    ui.painter().line_segment(
+                        [
+                            Pos2::new(r.left() + 1.0, r.bottom()),
+                            Pos2::new(r.right() - 1.0, r.bottom()),
+                        ],
+                        Stroke::new(2.0, theme.palette.panel()),
+                    );
+                }
+                if response.clicked() {
                     *page = target;
                     *expanded = true;
                 }
@@ -337,13 +350,34 @@ pub fn ribbon(
                 if ui
                     .small_button(if *expanded { "^" } else { "v" })
                     .on_hover_text(if *expanded {
-                        "Collapse ribbon"
+                        "Collapse the Ribbon (Ctrl+F1)"
                     } else {
-                        "Expand ribbon"
+                        "Expand the Ribbon"
                     })
                     .clicked()
                 {
                     *expanded = !*expanded;
+                }
+                // Authentic Windows 10 quick-action buttons on the top-right ribbon strip.
+                if ui
+                    .add_enabled(
+                        state.enabled(RibbonAction::NewFolder),
+                        egui::Button::new("+ Folder").frame(false),
+                    )
+                    .on_hover_text("Quick Access: New folder (Ctrl+Shift+N)")
+                    .clicked()
+                {
+                    action = Some(RibbonAction::NewFolder);
+                }
+                if ui
+                    .add_enabled(
+                        state.enabled(RibbonAction::Properties),
+                        egui::Button::new("Props").frame(false),
+                    )
+                    .on_hover_text("Quick Access: Properties (Alt+Enter)")
+                    .clicked()
+                {
+                    action = Some(RibbonAction::Properties);
                 }
             });
         });
@@ -387,7 +421,7 @@ pub fn ribbon(
                             if index > 0 {
                                 ui.separator();
                             }
-                            ui.vertical(|ui| {
+                            ui.vertical_centered(|ui| {
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing.x = 1.0;
                                     for &command in commands {
@@ -424,12 +458,23 @@ fn ribbon_tile(
         .inner;
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, action.label()));
     let painter = ui.painter().with_clip_rect(rect);
-    if state.active(action) || response.hovered() || response.has_focus() {
-        painter.rect_filled(rect.shrink(1.0), 1, theme.palette.selection());
+    let active = state.active(action);
+    if active || response.hovered() || response.has_focus() {
+        let fill = if active {
+            Color32::from_rgb(204, 232, 255)
+        } else {
+            Color32::from_rgb(229, 243, 255)
+        };
+        let border = if active {
+            Color32::from_rgb(153, 209, 255)
+        } else {
+            Color32::from_rgb(186, 220, 250)
+        };
+        painter.rect_filled(rect.shrink(1.0), 0, fill);
         painter.rect_stroke(
             rect.shrink(1.0),
-            1,
-            Stroke::new(1.0, theme.palette.accent()),
+            0,
+            Stroke::new(1.0, border),
             egui::StrokeKind::Inside,
         );
     }

@@ -14,6 +14,7 @@ pub enum LunaLinkIcon {
     Computer,
     Bookmark,
     Drive,
+    Trash,
 }
 
 #[derive(Clone, Copy)]
@@ -68,12 +69,18 @@ pub fn luna_toolbar_button(
             paint.circle_filled(
                 center,
                 12.0,
-                Color32::from_rgb(74, 160, 57).gamma_multiply(alpha),
+                Color32::from_rgb(66, 158, 52).gamma_multiply(alpha),
+            );
+            // Authentic XP Luna glossy upper highlight inside the green nav orb.
+            paint.circle_filled(
+                center + Vec2::new(0.0, -4.5),
+                7.2,
+                Color32::from_rgba_unmultiplied(180, 238, 152, (95.0 * alpha) as u8),
             );
             paint.circle_stroke(
                 center,
                 12.0,
-                Stroke::new(1.0, Color32::from_rgb(36, 109, 39).gamma_multiply(alpha)),
+                Stroke::new(1.1, Color32::from_rgb(32, 102, 34).gamma_multiply(alpha)),
             );
             let direction = if matches!(icon, LunaToolbarIcon::Back) {
                 -1.0
@@ -307,6 +314,38 @@ pub fn luna_link_response(
                     Stroke::new(1.0, Color32::from_rgb(83, 104, 137)),
                 );
             }
+            LunaLinkIcon::Trash => {
+                // Windows XP Recycle Bin: translucent blue-grey bin, silver rim, green recycle arrow emblem.
+                let body = Rect::from_min_max(
+                    rect.min + Vec2::new(2.5, 4.0),
+                    rect.max - Vec2::new(2.5, 1.0),
+                );
+                painter.rect_filled(body, 2, Color32::from_rgb(206, 222, 240));
+                painter.rect_stroke(
+                    body,
+                    2,
+                    Stroke::new(1.0, Color32::from_rgb(88, 114, 148)),
+                    egui::StrokeKind::Inside,
+                );
+                painter.rect_filled(
+                    Rect::from_min_max(
+                        rect.min + Vec2::new(1.5, 2.0),
+                        Pos2::new(rect.max.x - 1.5, rect.min.y + 4.5),
+                    ),
+                    1,
+                    Color32::from_rgb(164, 186, 214),
+                );
+                painter.circle_filled(
+                    rect.center() + Vec2::new(0.0, 1.5),
+                    3.0,
+                    Color32::from_rgb(56, 158, 68),
+                );
+                painter.circle_filled(
+                    rect.center() + Vec2::new(0.0, 1.5),
+                    1.1,
+                    Color32::from_rgb(206, 222, 240),
+                );
+            }
         }
         ui.add_enabled(
             enabled,
@@ -416,6 +455,7 @@ pub enum AeroNavIcon {
     Favorite,
     Library,
     Network,
+    Trash,
 }
 
 /// Explorer tree rows are full-width, left-aligned and keyboard-activatable.
@@ -496,6 +536,41 @@ pub fn aero_sidebar_response(
                 painter.circle_stroke(point(x, y), 3.4, Stroke::new(1.0, Color32::WHITE));
             }
         }
+        AeroNavIcon::Trash => {
+            // Windows 7 Aero clear-glass Recycle Bin with blue rim & specular glass reflection.
+            let body = Rect::from_min_max(point(9.0, 7.5), point(20.0, 20.5));
+            painter.rect_filled(body, 2, Color32::from_rgba_unmultiplied(198, 229, 248, 220));
+            painter.rect_filled(
+                Rect::from_min_max(point(10.0, 8.5), point(14.0, 19.0)),
+                1,
+                Color32::from_rgba_unmultiplied(255, 255, 255, 175),
+            );
+            painter.rect_stroke(
+                body,
+                2,
+                Stroke::new(1.1, Color32::from_rgb(88, 144, 188)),
+                egui::StrokeKind::Inside,
+            );
+            painter.rect_filled(
+                Rect::from_min_max(point(7.5, 5.0), point(21.5, 7.8)),
+                1,
+                Color32::from_rgb(154, 201, 232),
+            );
+            painter.rect_stroke(
+                Rect::from_min_max(point(7.5, 5.0), point(21.5, 7.8)),
+                1,
+                Stroke::new(1.0, Color32::from_rgb(88, 144, 188)),
+                egui::StrokeKind::Inside,
+            );
+            painter.line_segment(
+                [point(12.5, 10.5), point(12.5, 17.5)],
+                Stroke::new(1.0, Color32::from_rgb(112, 165, 204)),
+            );
+            painter.line_segment(
+                [point(16.5, 10.5), point(16.5, 17.5)],
+                Stroke::new(1.0, Color32::from_rgb(112, 165, 204)),
+            );
+        }
     }
     painter.text(
         point(29.0, 13.0),
@@ -513,6 +588,7 @@ pub enum Win10NavIcon {
     Folder,
     Computer,
     Network,
+    Trash,
 }
 
 /// Compact, left-aligned navigation used by the Windows 10 Explorer shell.
@@ -613,6 +689,37 @@ pub fn win10_sidebar_response(
                 );
             }
         }
+        Win10NavIcon::Trash => {
+            // Windows 10 flat-glass Recycle Bin: crisp silver-blue bin with subtle horizontal ribs.
+            let body = Rect::from_center_size(center + Vec2::new(0.0, 1.5), Vec2::new(12.0, 13.0));
+            painter.rect_filled(body, 1, Color32::from_rgb(218, 232, 245));
+            painter.rect_stroke(body, 1, Stroke::new(1.3, blue), egui::StrokeKind::Inside);
+            painter.line_segment(
+                [
+                    center + Vec2::new(-7.5, -5.5),
+                    center + Vec2::new(7.5, -5.5),
+                ],
+                Stroke::new(1.6, blue),
+            );
+            painter.line_segment(
+                [
+                    center + Vec2::new(-2.5, -7.5),
+                    center + Vec2::new(2.5, -7.5),
+                ],
+                Stroke::new(1.6, blue),
+            );
+            painter.line_segment(
+                [
+                    center + Vec2::new(-2.2, -2.0),
+                    center + Vec2::new(-2.2, 5.5),
+                ],
+                Stroke::new(1.1, Color32::from_rgb(92, 138, 178)),
+            );
+            painter.line_segment(
+                [center + Vec2::new(2.2, -2.0), center + Vec2::new(2.2, 5.5)],
+                Stroke::new(1.1, Color32::from_rgb(92, 138, 178)),
+            );
+        }
     }
     painter.text(
         Pos2::new(rect.left() + 31.0, rect.center().y),
@@ -622,6 +729,71 @@ pub fn win10_sidebar_response(
         theme.palette.text(),
     );
     response.on_hover_text(label)
+}
+
+/// Modern Linux sidebar row with a dedicated vector trash-can icon.
+pub fn modern_trash_sidebar_response(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    label: &str,
+    selected: bool,
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(
+        Vec2::new(ui.available_width().max(85.0), 29.0),
+        Sense::click(),
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    let p = ui.painter().with_clip_rect(rect);
+    let radius = theme.metrics.rounding.min(10);
+    if selected || response.hovered() || response.has_focus() {
+        p.rect_filled(
+            rect.shrink(1.0),
+            radius,
+            if selected {
+                theme.palette.selection()
+            } else {
+                theme.palette.panel()
+            },
+        );
+    }
+    let c = Pos2::new(rect.left() + 16.0, rect.center().y);
+    let ink = if selected {
+        theme.palette.accent()
+    } else {
+        theme.palette.muted()
+    };
+    p.line_segment(
+        [c + Vec2::new(-6.0, -4.5), c + Vec2::new(6.0, -4.5)],
+        Stroke::new(1.6, ink),
+    );
+    p.rect_stroke(
+        Rect::from_min_max(c + Vec2::new(-2.4, -7.0), c + Vec2::new(2.4, -4.5)),
+        1,
+        Stroke::new(1.3, ink),
+        egui::StrokeKind::Inside,
+    );
+    p.rect_stroke(
+        Rect::from_min_max(c + Vec2::new(-4.8, -4.5), c + Vec2::new(4.8, 6.8)),
+        2,
+        Stroke::new(1.5, ink),
+        egui::StrokeKind::Inside,
+    );
+    p.line_segment(
+        [c + Vec2::new(-1.6, -1.8), c + Vec2::new(-1.6, 4.2)],
+        Stroke::new(1.2, ink),
+    );
+    p.line_segment(
+        [c + Vec2::new(1.6, -1.8), c + Vec2::new(1.6, 4.2)],
+        Stroke::new(1.2, ink),
+    );
+    p.text(
+        Pos2::new(rect.left() + 31.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(13.0),
+        theme.palette.text(),
+    );
+    response
 }
 
 fn sidebar_default_open(section: SidebarSection) -> bool {
@@ -655,46 +827,89 @@ pub fn sidebar_section(
         } else {
             heading
         };
-        // Avoid missing-glyph boxes: egui's embedded font does not contain
-        // every triangular disclosure arrow.
+        let is_primary = section == SidebarSection::Tasks;
+        let header_bg = if is_primary {
+            Color32::from_rgb(30, 84, 186)
+        } else {
+            Color32::from_rgb(232, 240, 255)
+        };
+        let header_fg = if is_primary {
+            Color32::WHITE
+        } else {
+            Color32::from_rgb(33, 93, 198)
+        };
+        let header_radius = egui::CornerRadius {
+            nw: 5,
+            ne: 5,
+            sw: 0,
+            se: 0,
+        };
         let header = egui::Button::new(
             egui::RichText::new(display_title)
                 .strong()
                 .size(12.2)
-                .color(Color32::from_rgb(24, 62, 145)),
+                .color(header_fg),
         )
-        .fill(Color32::from_rgb(245, 249, 255))
-        .stroke(egui::Stroke::NONE)
-        .corner_radius(egui::CornerRadius::same(7));
+        .fill(header_bg)
+        .stroke(egui::Stroke::new(
+            1.0,
+            if is_primary {
+                Color32::from_rgb(22, 68, 158)
+            } else {
+                Color32::WHITE
+            },
+        ))
+        .corner_radius(header_radius);
         let response = ui
-            .add_sized([ui.available_width(), 29.0], header)
+            .add_sized([ui.available_width(), 27.0], header)
             .on_hover_text(format!("Toggle {heading}"));
         let center = Pos2::new(response.rect.right() - 14.0, response.rect.center().y);
+        let badge_fill = if is_primary {
+            Color32::from_rgb(16, 62, 152)
+        } else {
+            Color32::from_rgb(245, 249, 255)
+        };
+        let badge_stroke = if is_primary {
+            Color32::from_rgb(138, 178, 244)
+        } else {
+            Color32::from_rgb(164, 188, 228)
+        };
+        let chevron_ink = if is_primary {
+            Color32::WHITE
+        } else {
+            Color32::from_rgb(33, 93, 198)
+        };
+        ui.painter().circle_filled(center, 8.0, badge_fill);
         ui.painter()
-            .circle_filled(center, 8.0, Color32::from_rgb(56, 105, 191));
-        ui.painter().line_segment(
-            [
-                center + Vec2::new(-3.0, -1.0),
-                center + Vec2::new(0.0, if expanded { 2.0 } else { -4.0 }),
-            ],
-            Stroke::new(1.7, Color32::WHITE),
-        );
-        ui.painter().line_segment(
-            [
-                center + Vec2::new(0.0, if expanded { 2.0 } else { -4.0 }),
-                center + Vec2::new(3.0, -1.0),
-            ],
-            Stroke::new(1.7, Color32::WHITE),
-        );
+            .circle_stroke(center, 8.0, Stroke::new(1.0, badge_stroke));
+        // Iconic Windows XP double-chevron inside the circular toggle button.
+        let dy = if expanded { -1.5 } else { 1.5 };
+        for offset in [-2.2_f32, 1.8_f32] {
+            let cy = center.y + offset;
+            ui.painter().line_segment(
+                [
+                    Pos2::new(center.x - 3.0, cy - dy),
+                    Pos2::new(center.x, cy + dy),
+                ],
+                Stroke::new(1.5, chevron_ink),
+            );
+            ui.painter().line_segment(
+                [
+                    Pos2::new(center.x, cy + dy),
+                    Pos2::new(center.x + 3.0, cy - dy),
+                ],
+                Stroke::new(1.5, chevron_ink),
+            );
+        }
         if response.clicked() {
             ui.data_mut(|data| data.insert_persisted(id, !expanded));
         }
         if expanded {
             let body_width = (ui.available_width() - 16.0).max(0.0);
             egui::Frame::new()
-                .fill(Color32::from_rgb(245, 249, 255))
-                .stroke(egui::Stroke::new(1.0, Color32::from_rgb(172, 195, 230)))
-                .inner_margin(egui::Margin::symmetric(7, 9))
+                .fill(Color32::from_rgb(214, 223, 247))
+                .stroke(egui::Stroke::new(1.0, Color32::WHITE))
+                .inner_margin(egui::Margin::symmetric(7, 8))
                 .show(ui, |ui| {
                     ui.set_min_width(body_width);
                     contents(ui);

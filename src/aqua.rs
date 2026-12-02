@@ -149,48 +149,98 @@ impl AquaContext {
 /// controls sit immediately below it, so this is never a fake address bar.
 pub fn masthead(ui: &mut egui::Ui, theme: &Theme, folder: &str, remote: bool) {
     let width = ui.available_width().max(190.0);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 48.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 56.0), Sense::hover());
     let paint = ui.painter().with_clip_rect(rect);
-    let base = theme.palette.chrome();
-    let sky = Color32::from_rgb(113, 201, 225);
-    let water = Color32::from_rgb(59, 159, 191);
-    let leaf = Color32::from_rgb(138, 208, 140);
-    paint.rect_filled(rect, 12, base);
-    // Flat translucent-looking bands in place of resource-intensive blur.
+    let deep_sky = Color32::from_rgb(76, 184, 224);
+    let bright_sky = Color32::from_rgb(138, 222, 240);
+    let water = Color32::from_rgb(38, 152, 192);
+    let aurora = Color32::from_rgba_unmultiplied(142, 244, 194, 118);
+    let leaf = Color32::from_rgb(94, 204, 118);
+
+    // Base crystal sky fill + layered aqua horizons.
+    paint.rect_filled(rect, 14, bright_sky);
     paint.rect_filled(
-        Rect::from_min_max(rect.min, Pos2::new(rect.right(), rect.top() + 20.0)),
-        12,
-        sky,
+        Rect::from_min_max(rect.min, Pos2::new(rect.right(), rect.top() + 26.0)),
+        14,
+        deep_sky,
     );
+    // Flowing eco-aurora ribbon across the upper sky.
     paint.add(egui::Shape::convex_polygon(
         vec![
-            Pos2::new(rect.left(), rect.top() + 36.0),
-            Pos2::new(rect.left() + width * 0.38, rect.top() + 30.0),
-            Pos2::new(rect.left() + width * 0.76, rect.top() + 39.0),
-            Pos2::new(rect.right(), rect.top() + 31.0),
+            Pos2::new(rect.left() + width * 0.14, rect.top()),
+            Pos2::new(rect.left() + width * 0.56, rect.top()),
+            Pos2::new(rect.left() + width * 0.72, rect.bottom()),
+            Pos2::new(rect.left() + width * 0.34, rect.bottom()),
+        ],
+        aurora,
+        Stroke::NONE,
+    ));
+    // Two overlapping translucent ocean waves along the lower half.
+    paint.add(egui::Shape::convex_polygon(
+        vec![
+            Pos2::new(rect.left(), rect.top() + 34.0),
+            Pos2::new(rect.left() + width * 0.32, rect.top() + 26.0),
+            Pos2::new(rect.left() + width * 0.68, rect.top() + 40.0),
+            Pos2::new(rect.right(), rect.top() + 28.0),
             rect.right_bottom(),
             rect.left_bottom(),
         ],
-        water.gamma_multiply(0.54),
+        water.gamma_multiply(0.42),
         Stroke::NONE,
     ));
+    paint.add(egui::Shape::convex_polygon(
+        vec![
+            Pos2::new(rect.left(), rect.top() + 42.0),
+            Pos2::new(rect.left() + width * 0.44, rect.top() + 36.0),
+            Pos2::new(rect.left() + width * 0.80, rect.top() + 45.0),
+            Pos2::new(rect.right(), rect.top() + 37.0),
+            rect.right_bottom(),
+            rect.left_bottom(),
+        ],
+        Color32::from_rgba_unmultiplied(112, 224, 174, 105),
+        Stroke::NONE,
+    ));
+    // Top glossy glass reflection band + crisp inner crystal rim.
     paint.rect_filled(
         Rect::from_min_max(
             rect.min + Vec2::new(2.0, 2.0),
-            Pos2::new(rect.right() - 2.0, rect.top() + 7.0),
+            Pos2::new(rect.right() - 2.0, rect.top() + 18.0),
         ),
-        6,
-        Color32::WHITE.gamma_multiply(0.40),
+        10,
+        Color32::from_rgba_unmultiplied(255, 255, 255, 92),
     );
-    let orb = rect.left_center() + Vec2::new(26.0, 0.0);
-    paint.circle_filled(orb, 18.0, Color32::WHITE.gamma_multiply(0.85));
-    paint.circle_filled(orb, 15.0, Color32::from_rgb(65, 190, 208));
+    paint.rect_stroke(
+        rect.shrink(0.5),
+        14,
+        Stroke::new(1.2, Color32::from_rgba_unmultiplied(255, 255, 255, 190)),
+        egui::StrokeKind::Inside,
+    );
+
+    // 3D glossy Frutiger Aero water-drop eco-orb with halo & dual specular shine.
+    let orb = rect.left_center() + Vec2::new(30.0, 0.0);
     paint.circle_filled(
-        orb + Vec2::new(-3.0, -5.0),
-        8.0,
-        Color32::from_rgb(177, 240, 239),
+        orb,
+        21.0,
+        Color32::from_rgba_unmultiplied(255, 255, 255, 115),
     );
-    paint.circle_filled(orb + Vec2::new(5.0, 6.0), 4.0, leaf);
+    paint.circle_filled(orb, 17.5, Color32::from_rgb(38, 176, 206));
+    paint.circle_filled(
+        orb + Vec2::new(0.0, 5.5),
+        11.0,
+        Color32::from_rgba_unmultiplied(128, 240, 176, 170),
+    );
+    paint.circle_filled(
+        orb + Vec2::new(-4.0, -6.0),
+        7.5,
+        Color32::from_rgba_unmultiplied(235, 255, 255, 215),
+    );
+    paint.circle_filled(orb + Vec2::new(6.0, 6.0), 4.2, leaf);
+    paint.circle_stroke(
+        orb,
+        17.5,
+        Stroke::new(1.3, Color32::from_rgba_unmultiplied(255, 255, 255, 210)),
+    );
+
     let title = if folder.is_empty() {
         "My spaces".into()
     } else {
@@ -201,39 +251,86 @@ pub fn masthead(ui: &mut egui::Ui, theme: &Theme, folder: &str, remote: bool) {
             label
         }
     };
+    // Subtle white glass text glow behind the folder title for readability.
     paint.text(
-        rect.left_center() + Vec2::new(56.0, -5.0),
+        rect.left_center() + Vec2::new(63.0, -5.0),
+        Align2::LEFT_CENTER,
+        &title,
+        FontId::proportional(17.5),
+        Color32::from_rgba_unmultiplied(255, 255, 255, 160),
+    );
+    paint.text(
+        rect.left_center() + Vec2::new(62.0, -6.0),
         Align2::LEFT_CENTER,
         title,
-        FontId::proportional(17.0),
-        Color32::from_rgb(16, 66, 86),
+        FontId::proportional(17.5),
+        Color32::from_rgb(12, 58, 78),
     );
     paint.text(
-        rect.left_center() + Vec2::new(57.0, 12.0),
+        rect.left_center() + Vec2::new(63.0, 13.0),
         Align2::LEFT_CENTER,
         if remote {
-            "NETWORK · READ ONLY"
+            "NETWORK · CONNECTED WORLD"
         } else {
-            "RICEFIELD · AQUA EDITION"
+            "RICEFIELD · FRUTIGER AERO GLASS"
         },
         FontId::proportional(10.0),
-        Color32::from_rgb(33, 91, 104),
+        Color32::from_rgb(18, 82, 98),
     );
-    if width > 580.0 {
-        for (x, y, r) in [(0.77, 0.27, 7.0), (0.84, 0.65, 12.0), (0.95, 0.38, 5.0)] {
+    // Floating translucent bokeh & water bubbles on the right side.
+    if width > 520.0 {
+        for (x, y, r, tint) in [
+            (
+                0.71,
+                0.30,
+                8.5,
+                Color32::from_rgba_unmultiplied(195, 252, 255, 90),
+            ),
+            (
+                0.78,
+                0.72,
+                13.0,
+                Color32::from_rgba_unmultiplied(166, 248, 210, 95),
+            ),
+            (
+                0.86,
+                0.34,
+                10.5,
+                Color32::from_rgba_unmultiplied(210, 250, 255, 105),
+            ),
+            (
+                0.92,
+                0.68,
+                6.5,
+                Color32::from_rgba_unmultiplied(255, 255, 255, 110),
+            ),
+            (
+                0.96,
+                0.28,
+                5.0,
+                Color32::from_rgba_unmultiplied(178, 252, 232, 120),
+            ),
+        ] {
             let point = Pos2::new(rect.left() + x * width, rect.top() + y * rect.height());
+            paint.circle_filled(point, r, tint);
             paint.circle_stroke(
                 point,
                 r,
-                Stroke::new(1.6, Color32::WHITE.gamma_multiply(0.68)),
+                Stroke::new(1.4, Color32::from_rgba_unmultiplied(255, 255, 255, 195)),
             );
             paint.circle_filled(
-                point - Vec2::new(r * 0.25, r * 0.25),
-                r * 0.20,
+                point - Vec2::new(r * 0.32, r * 0.32),
+                (r * 0.24).max(1.5),
                 Color32::WHITE,
+            );
+            paint.circle_filled(
+                point + Vec2::new(r * 0.28, r * 0.30),
+                (r * 0.16).max(1.0),
+                Color32::from_rgba_unmultiplied(138, 245, 180, 175),
             );
         }
     }
+    let _ = theme;
 }
 
 pub fn nav_button(
@@ -243,36 +340,64 @@ pub fn nav_button(
     tooltip: &str,
     enabled: bool,
 ) -> bool {
-    ui.add_enabled(
-        enabled,
-        egui::Button::new(
-            egui::RichText::new(text)
-                .strong()
-                .color(theme.palette.text()),
+    let response = ui
+        .add_enabled(
+            enabled,
+            egui::Button::new(
+                egui::RichText::new(text)
+                    .strong()
+                    .color(theme.palette.text()),
+            )
+            .fill(Color32::from_rgb(218, 249, 252))
+            .stroke(Stroke::new(1.1, Color32::from_rgb(112, 198, 216)))
+            .corner_radius(16),
         )
-        .fill(Color32::from_rgb(230, 252, 253))
-        .stroke(Stroke::new(1.0, theme.palette.border()))
-        .corner_radius(16),
-    )
-    .on_hover_text(tooltip)
-    .clicked()
+        .on_hover_text(tooltip);
+    if enabled {
+        let r = response.rect;
+        ui.painter().rect_filled(
+            Rect::from_min_max(
+                r.left_top() + Vec2::new(4.0, 2.0),
+                Pos2::new(r.right() - 4.0, r.center().y),
+            ),
+            10,
+            Color32::from_rgba_unmultiplied(
+                255,
+                255,
+                255,
+                if response.hovered() { 150 } else { 110 },
+            ),
+        );
+    }
+    response.clicked()
 }
 
-/// A responsive glass-shelf dock. Only semantic actions leave this module.
+/// A responsive reflective glass-shelf dock. Only semantic actions leave this module.
 pub fn dock(ui: &mut egui::Ui, theme: &Theme, state: AquaContext) -> Option<AquaAction> {
     let mut action = None;
     egui::Frame::new()
-        .fill(theme.palette.chrome())
-        .stroke(Stroke::new(1.0, theme.palette.border()))
-        .corner_radius(15)
+        .fill(Color32::from_rgb(214, 244, 248))
+        .stroke(Stroke::new(1.2, Color32::from_rgb(122, 204, 220)))
+        .corner_radius(16)
         .inner_margin(egui::Margin::symmetric(8, 6))
         .show(ui, |ui| {
+            // Subtle glass-shelf reflection strip along the lower edge of the dock.
+            let shelf = ui.max_rect();
+            ui.painter().rect_filled(
+                Rect::from_min_max(
+                    Pos2::new(shelf.left() + 6.0, shelf.bottom() - 10.0),
+                    Pos2::new(shelf.right() - 6.0, shelf.bottom() - 2.0),
+                ),
+                6,
+                Color32::from_rgba_unmultiplied(255, 255, 255, 95),
+            );
             if ui.available_width() < 830.0 {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 5.0;
                     for command in AquaAction::QUICK {
                         let button = egui::Button::new(command.display_label(state))
                             .selected(state.active(command))
+                            .corner_radius(12)
                             .fill(Color32::from_rgb(229, 250, 249));
                         if ui.add_enabled(state.enabled(command), button).clicked() {
                             action = Some(command);
@@ -295,7 +420,7 @@ pub fn dock(ui: &mut egui::Ui, theme: &Theme, state: AquaContext) -> Option<Aqua
                 });
             } else {
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 3.0;
+                    ui.spacing_mut().item_spacing.x = 4.0;
                     for command in AquaAction::DISPLAY {
                         if dock_tile(ui, theme, state, command) {
                             action = Some(command);
@@ -337,27 +462,52 @@ fn dock_tile(ui: &mut egui::Ui, theme: &Theme, state: AquaContext, action: AquaA
         egui::WidgetInfo::labeled(egui::Role::Button, enabled, action.display_label(state))
     });
     let paint = ui.painter().with_clip_rect(rect);
-    let color = if state.active(action) {
-        Color32::from_rgb(204, 247, 235)
-    } else if response.hovered() || response.has_focus() {
-        Color32::from_rgb(235, 254, 255)
+    let active = state.active(action);
+    let hovered = response.hovered() || response.has_focus();
+    let color = if active {
+        Color32::from_rgb(186, 244, 224)
+    } else if hovered {
+        Color32::from_rgb(218, 252, 255)
     } else {
-        Color32::from_rgb(226, 249, 249)
+        Color32::from_rgb(228, 249, 252)
     };
-    paint.rect_filled(rect.shrink(1.0), 10, color);
-    paint.rect_stroke(
-        rect.shrink(1.0),
-        10,
-        Stroke::new(1.0, theme.palette.border()),
-        egui::StrokeKind::Inside,
-    );
+    let border = if active {
+        Color32::from_rgb(56, 178, 128)
+    } else if hovered {
+        Color32::from_rgb(52, 182, 212)
+    } else {
+        theme.palette.border()
+    };
+    paint.rect_filled(rect.shrink(1.0), 12, color);
+    // Lower emerald-cyan gel glow on hover/active.
+    if active || hovered {
+        paint.rect_filled(
+            Rect::from_min_max(
+                Pos2::new(rect.left() + 4.0, rect.center().y + 4.0),
+                rect.right_bottom() - Vec2::new(4.0, 3.0),
+            ),
+            8,
+            if active {
+                Color32::from_rgba_unmultiplied(112, 232, 168, 120)
+            } else {
+                Color32::from_rgba_unmultiplied(118, 232, 248, 110)
+            },
+        );
+    }
+    // Classic Frutiger Aero two-tone glossy gel specular dome across the upper half.
     paint.rect_filled(
         Rect::from_min_max(
-            rect.left_top() + Vec2::new(3.0, 3.0),
-            Pos2::new(rect.right() - 3.0, rect.top() + 17.0),
+            rect.left_top() + Vec2::new(3.0, 2.5),
+            Pos2::new(rect.right() - 3.0, rect.top() + 24.0),
         ),
-        8,
-        Color32::WHITE.gamma_multiply(0.68),
+        9,
+        Color32::from_rgba_unmultiplied(255, 255, 255, if hovered { 188 } else { 150 }),
+    );
+    paint.rect_stroke(
+        rect.shrink(1.0),
+        12,
+        Stroke::new(if hovered || active { 1.3 } else { 1.0 }, border),
+        egui::StrokeKind::Inside,
     );
     paint_action_icon(
         &paint,
@@ -501,6 +651,7 @@ pub enum AquaNavIcon {
     Computer,
     Network,
     Favorite,
+    Trash,
 }
 
 pub fn sidebar_link(
@@ -612,6 +763,31 @@ pub fn sidebar_response(
             painter.line_segment(
                 [center + Vec2::new(6.0, -4.0), center + Vec2::new(0.0, 7.0)],
                 Stroke::new(1.5, spring),
+            );
+        }
+        AquaNavIcon::Trash => {
+            // Frutiger Aero glossy aqua-glass recycle bin with specular highlight & emerald leaf emblem.
+            let body = Rect::from_center_size(center + Vec2::new(0.0, 1.5), Vec2::new(13.0, 13.0));
+            painter.rect_filled(body, 3, Color32::from_rgba_unmultiplied(168, 236, 245, 220));
+            painter.rect_filled(
+                Rect::from_min_max(
+                    body.left_top() + Vec2::new(1.5, 1.0),
+                    Pos2::new(body.center().x - 0.5, body.bottom() - 2.0),
+                ),
+                2,
+                Color32::from_rgba_unmultiplied(255, 255, 255, 165),
+            );
+            painter.rect_stroke(body, 3, Stroke::new(1.2, cyan), egui::StrokeKind::Inside);
+            // Glossy rim / lid
+            let lid = Rect::from_center_size(center + Vec2::new(0.0, -6.0), Vec2::new(16.0, 3.2));
+            painter.rect_filled(lid, 2, Color32::from_rgb(122, 214, 232));
+            painter.rect_stroke(lid, 2, Stroke::new(1.0, cyan), egui::StrokeKind::Inside);
+            // Spring-green recycle orb/leaf accent
+            painter.circle_filled(center + Vec2::new(0.0, 2.0), 3.4, spring);
+            painter.circle_filled(
+                center + Vec2::new(-1.0, 1.0),
+                1.2,
+                Color32::from_rgb(225, 255, 228),
             );
         }
     }
