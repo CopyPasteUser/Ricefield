@@ -11,6 +11,8 @@ import argparse
 import os
 from pathlib import Path
 import shlex
+import shutil
+import subprocess
 import sys
 
 import default_file_manager as transaction
@@ -25,8 +27,8 @@ DESCRIPTOR = ("[portal]\n"
 def active_portal_config(config: Path) -> tuple[Path, bytes]:
     """Preserve the active portal routing table, not just its FileChooser key.
 
-    xdg-desktop-portal 1.18 loads a single portals.conf. A new user override
-    containing only FileChooser could silently disable ScreenCast/Settings.
+    xdg-desktop-portal 1.18 loads a single portals.conf. If none exists on the
+    system yet, fall back to `default=*` so ScreenCast/Settings keep working.
     """
     desktops = [name.lower() for name in os.environ.get("XDG_CURRENT_DESKTOP", "").split(":")
                 if name and all(ch.isalnum() or ch in "_-" for ch in name)]
@@ -50,8 +52,26 @@ def active_portal_config(config: Path) -> tuple[Path, bytes]:
             data_bytes = transaction.read_optional(source)
             if data_bytes is not None:
                 return destination, data_bytes
-    raise RuntimeError(
-        "No existing portal routing config found: refusing to disable other portal backends")
+    return destination, b"[preferred]\ndefault=*\n"
+
+
+def reload_portal_daemon() -> None:
+    """Best-effort reload of the user xdg-desktop-portal daemon so changes apply immediately."""
+    if os.geteuid() == 0:
+        return
+    systemctl = shutil.which("systemctl")
+    if not systemctl:
+        return
+    try:
+        subprocess.run(
+            [systemctl, "--user", "try-restart", "xdg-desktop-portal.service"],
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        pass
 
 
 def defaults(user: bool, prefix: Path | None, binary: Path | None) -> dict[Path, tuple[bytes, int]]:
@@ -126,8 +146,12 @@ def main() -> int:
     with transaction.locked(root):
         if args.action == "restore":
             transaction.restore(root)
+            if user and args.test_root is None:
+                reload_portal_daemon()
         elif args.action == "enable":
             transaction.activate(root, defaults(user, args.test_root, args.binary))
+            if user and args.test_root is None:
+                reload_portal_daemon()
         else:
             receipt = transaction.load_receipt(root)
             print(f"FileChooser scope: {args.scope}")

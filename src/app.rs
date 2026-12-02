@@ -2816,54 +2816,289 @@ impl Explorer {
     }
 
     fn paint_drag_feedback(&self, context: &egui::Context) {
-        let Some(source) = self.drag_files.as_ref() else {
+        let hovered_external = context.input(|input| input.raw.hovered_files.len());
+        let internal = self.drag_files.as_ref();
+        if internal.is_none() && hovered_external == 0 {
             return;
-        };
+        }
         let Some(position) = context.input(|input| input.pointer.latest_pos()) else {
             return;
         };
-        let moving = context.input(|input| input.modifiers.shift);
+        let moving = internal.is_some() && context.input(|input| input.modifiers.shift);
         let painter = context.layer_painter(egui::LayerId::new(
             egui::Order::Foreground,
             egui::Id::unique("file_drag_feedback"),
         ));
-        let (label, color) = if let Some(target) = self.drop_area_at(position) {
-            let valid = drop_action(&source.paths, &target.destination, moving);
-            let (text, color) = match valid {
-                Ok(Some(_)) => (
-                    format!(
-                        "{} {} item(s) here · Shift = move",
-                        if moving { "Move" } else { "Copy" },
-                        source.paths.len()
-                    ),
-                    Color32::from_rgb(39, 117, 72),
-                ),
-                Ok(None) => ("Already in this folder".into(), Color32::from_gray(98)),
-                Err(error) => (error.into(), Color32::from_rgb(165, 52, 49)),
+        let radius = if self.theme.shell_kind() == ShellKind::Classic {
+            0.0
+        } else {
+            self.theme.metrics.rounding.clamp(4, 10) as f32
+        };
+
+        let (count, primary_name, primary_is_dir) = if let Some(source) = internal {
+            let first = source.paths.first();
+            let name = first
+                .and_then(|p| p.file_name())
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "Item".into());
+            let is_dir = first.is_some_and(|p| p.is_dir());
+            (source.paths.len(), name, is_dir)
+        } else {
+            let label = if hovered_external == 1 {
+                "External file".into()
+            } else {
+                format!("{hovered_external} external files")
             };
-            painter.rect_stroke(
-                target.rect.shrink(1.0),
-                4.0,
-                egui::Stroke::new(2.0, color),
-                egui::StrokeKind::Inside,
-            );
-            (text, color)
+            (hovered_external, label, false)
+        };
+
+        let target = self.drop_area_at(position);
+        enum DropState {
+            ValidCopy,
+            ValidMove,
+            Neutral,
+            Invalid,
+        }
+
+        let (action_badge, action_text, hint_text, accent, state) = if let Some(area) = target {
+            let dest_name = area
+                .destination
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| area.destination.display().to_string());
+            if let Some(source) = internal {
+                match drop_action(&source.paths, &area.destination, moving) {
+                    Ok(Some(_)) => {
+                        if moving {
+                            (
+                                "→",
+                                format!("Move to {dest_name}"),
+                                None,
+                                Color32::from_rgb(202, 114, 24),
+                                DropState::ValidMove,
+                            )
+                        } else {
+                            (
+                                "+",
+                                format!("Copy to {dest_name}"),
+                                Some("Shift = Move"),
+                                self.theme.palette.accent(),
+                                DropState::ValidCopy,
+                            )
+                        }
+                    }
+                    Ok(None) => (
+                        "·",
+                        "Already in this folder".into(),
+                        None,
+                        self.theme.palette.muted(),
+                        DropState::Neutral,
+                    ),
+                    Err(error) => (
+                        "✕",
+                        error.into(),
+                        None,
+                        Color32::from_rgb(186, 52, 52),
+                        DropState::Invalid,
+                    ),
+                }
+            } else if self.current().remote_uri.is_some() {
+                (
+                    "✕",
+                    "Remote view is read-only".into(),
+                    None,
+                    Color32::from_rgb(186, 52, 52),
+                    DropState::Invalid,
+                )
+            } else {
+                (
+                    "+",
+                    format!("Copy into {dest_name}"),
+                    None,
+                    self.theme.palette.accent(),
+                    DropState::ValidCopy,
+                )
+            }
         } else {
             (
-                "Drop onto a folder, tab or pane".into(),
-                Color32::from_gray(88),
+                "·",
+                "Drop onto a folder, tab, or pane".into(),
+                None,
+                self.theme.palette.muted(),
+                DropState::Neutral,
             )
         };
-        let width = (label.chars().count() as f32 * 7.1 + 20.0).clamp(170.0, 440.0);
-        let rect = Rect::from_min_size(position + egui::vec2(16.0, 16.0), egui::vec2(width, 29.0));
-        painter.rect_filled(rect, 5.0, color);
+
+        // Native cursor feedback matching the drop state.
+        context.set_cursor_icon(match state {
+            DropState::ValidCopy => egui::CursorIcon::Copy,
+            DropState::ValidMove => egui::CursorIcon::Move,
+            DropState::Invalid => egui::CursorIcon::NoDrop,
+            DropState::Neutral => egui::CursorIcon::Grabbing,
+        });
+
+        // Soft translucent highlight + crisp border on the hovered drop target.
+        if let Some(area) = target {
+            let [r, g, b, _] = accent.to_array();
+            let fill_alpha = match state {
+                DropState::ValidCopy | DropState::ValidMove => 34,
+                DropState::Invalid => 28,
+                DropState::Neutral => 18,
+            };
+            painter.rect_filled(
+                area.rect.shrink(1.0),
+                radius.min(6.0),
+                Color32::from_rgba_unmultiplied(r, g, b, fill_alpha),
+            );
+            painter.rect_stroke(
+                area.rect.shrink(1.0),
+                radius.min(6.0),
+                egui::Stroke::new(2.0, accent),
+                egui::StrokeKind::Inside,
+            );
+        }
+
+        // Truncate primary filename cleanly for the floating ghost card.
+        let short_name = if primary_name.chars().count() > 26 {
+            let head: String = primary_name.chars().take(25).collect();
+            format!("{head}…")
+        } else {
+            primary_name
+        };
+        let title_galley = painter.layout_no_wrap(
+            short_name,
+            egui::FontId::proportional(12.5),
+            self.theme.palette.text(),
+        );
+        let subtitle = match hint_text {
+            Some(hint) => format!("{action_text}  ·  {hint}"),
+            None => action_text,
+        };
+        let sub_galley = painter.layout_no_wrap(subtitle, egui::FontId::proportional(11.0), accent);
+
+        let badge_pad = if count > 1 { 30.0 } else { 10.0 };
+        let card_w = (title_galley.size().x + 42.0 + badge_pad)
+            .max(sub_galley.size().x + 46.0)
+            .clamp(190.0, 380.0);
+        let card_h = 48.0;
+        let viewport = context.content_rect();
+        let raw_pos = position + egui::vec2(16.0, 16.0);
+        let clamped_x = raw_pos
+            .x
+            .min((viewport.right() - card_w - 10.0).max(viewport.left() + 6.0));
+        let clamped_y = raw_pos
+            .y
+            .min((viewport.bottom() - card_h - 10.0).max(viewport.top() + 6.0));
+        let card = Rect::from_min_size(Pos2::new(clamped_x, clamped_y), egui::vec2(card_w, card_h));
+
+        let panel = self.theme.palette.panel();
+        let [pr, pg, pb, _] = panel.to_array();
+        let card_bg = Color32::from_rgba_unmultiplied(pr, pg, pb, 240);
+        let card_border = self.theme.palette.border();
+
+        // Soft drop shadow + stacked back cards when dragging multiple items.
+        painter.rect_filled(
+            card.translate(egui::vec2(2.0, 4.0)),
+            radius,
+            Color32::from_rgba_unmultiplied(0, 0, 0, 38),
+        );
+        if count > 1 {
+            let stack_layers = if count > 2 { 2 } else { 1 };
+            for layer in (1..=stack_layers).rev() {
+                let offset = egui::vec2(layer as f32 * 4.0, layer as f32 * 3.0);
+                let back = card.translate(offset);
+                painter.rect_filled(
+                    back,
+                    radius,
+                    Color32::from_rgba_unmultiplied(pr, pg, pb, 215),
+                );
+                painter.rect_stroke(
+                    back,
+                    radius,
+                    egui::Stroke::new(1.0, card_border),
+                    egui::StrokeKind::Inside,
+                );
+            }
+        }
+
+        // Main floating ghost card.
+        painter.rect_filled(card, radius, card_bg);
+        painter.rect_stroke(
+            card,
+            radius,
+            egui::Stroke::new(1.2, accent),
+            egui::StrokeKind::Inside,
+        );
+
+        // Mini file/folder icon on the left side of the card.
+        let ic = Pos2::new(card.left() + 19.0, card.top() + 18.0);
+        if primary_is_dir {
+            painter.rect_filled(
+                Rect::from_min_max(ic + egui::vec2(-8.0, -6.0), ic + egui::vec2(-1.0, -3.0)),
+                1.0,
+                Color32::from_rgb(225, 174, 62),
+            );
+            painter.rect_filled(
+                Rect::from_min_max(ic + egui::vec2(-8.0, -3.5), ic + egui::vec2(8.0, 6.5)),
+                2.0,
+                Color32::from_rgb(245, 198, 78),
+            );
+        } else {
+            let doc = Rect::from_min_max(ic + egui::vec2(-6.5, -7.5), ic + egui::vec2(6.5, 7.5));
+            painter.rect_filled(doc, 1.5, Color32::WHITE);
+            painter.rect_stroke(
+                doc,
+                1.5,
+                egui::Stroke::new(1.1, self.theme.palette.muted()),
+                egui::StrokeKind::Inside,
+            );
+            painter.line_segment(
+                [ic + egui::vec2(-3.5, -2.0), ic + egui::vec2(3.5, -2.0)],
+                egui::Stroke::new(1.1, self.theme.palette.muted()),
+            );
+            painter.line_segment(
+                [ic + egui::vec2(-3.5, 2.0), ic + egui::vec2(2.5, 2.0)],
+                egui::Stroke::new(1.1, self.theme.palette.muted()),
+            );
+        }
+
+        // Primary filename.
+        painter.galley(
+            Pos2::new(card.left() + 34.0, card.top() + 9.0),
+            title_galley,
+            self.theme.palette.text(),
+        );
+
+        // Action badge circle + destination subtitle.
+        let badge_c = Pos2::new(card.left() + 19.0, card.bottom() - 13.0);
+        painter.circle_filled(badge_c, 7.0, accent);
         painter.text(
-            rect.left_center() + egui::vec2(10.0, 0.0),
-            Align2::LEFT_CENTER,
-            label,
-            egui::FontId::proportional(12.0),
+            badge_c,
+            Align2::CENTER_CENTER,
+            action_badge,
+            egui::FontId::proportional(10.5),
             Color32::WHITE,
         );
+        painter.galley(
+            Pos2::new(card.left() + 34.0, card.bottom() - 19.5),
+            sub_galley,
+            accent,
+        );
+
+        // Multi-item pill counter in the top-right corner of the card.
+        if count > 1 {
+            let count_text = count.to_string();
+            let count_pos = Pos2::new(card.right() - 16.0, card.top() + 15.0);
+            painter.circle_filled(count_pos, 9.5, accent);
+            painter.text(
+                count_pos,
+                Align2::CENTER_CENTER,
+                count_text,
+                egui::FontId::proportional(10.5),
+                Color32::WHITE,
+            );
+        }
     }
 
     fn accept_external_drop(&mut self, context: &egui::Context) {

@@ -4,18 +4,20 @@ set -euo pipefail
 project_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 usage() {
   cat <<'HELP'
-Usage: bash install.sh [--default-file-manager]
+Usage: bash install.sh [--default-file-manager | --default-file-picker | --full]
        bash install.sh --default-file-manager-status
        bash install.sh --restore-default-file-manager
+       bash install.sh --default-file-picker-status
+       bash install.sh --restore-default-file-picker
 
-  (no args)                    Install/update RiceField without changing defaults
-  --default-file-manager      Install/update and opt in as this user's default
-  --default-file-manager-status  Inspect managed default registration (read-only)
-  --restore-default-file-manager  Restore the previous default (no reinstall)
-
-The default affects folder links, Xfce's file-manager helper, and new
-FileManager1 D-Bus activations. It does not replace GTK applications' own
-file dialogs, desktop icons, another user's preferences, or native DnD.
+  (no args)                      Install/update RiceField without changing defaults
+  --default-file-manager         Install/update and opt in as this user's default file manager
+  --default-file-picker          Install/update and enable the XDG FileChooser portal (uses sudo for /usr/share)
+  --full                         Install/update, set default file manager AND enable XDG FileChooser portal
+  --default-file-manager-status  Inspect managed file-manager registration (read-only)
+  --restore-default-file-manager Restore the previous default file manager (no reinstall)
+  --default-file-picker-status   Inspect managed FileChooser portal registration (read-only)
+  --restore-default-file-picker  Restore previous FileChooser portal config (no reinstall)
 HELP
 }
 
@@ -27,8 +29,12 @@ fi
 if (( $# == 1 )); then
   case "$1" in
     --default-file-manager) mode=install-default ;;
+    --default-file-picker) mode=install-picker ;;
+    --full) mode=install-full ;;
     --default-file-manager-status) mode=status ;;
     --restore-default-file-manager) mode=restore ;;
+    --default-file-picker-status) mode=picker-status ;;
+    --restore-default-file-picker) mode=picker-restore ;;
     --help|-h) usage; exit 0 ;;
     *) usage >&2; exit 2 ;;
   esac
@@ -37,6 +43,20 @@ fi
 if [[ "$mode" == status || "$mode" == restore ]]; then
   python3 "$project_dir/scripts/default_file_manager.py" \
     "$( [[ "$mode" == status ]] && printf status || printf restore )"
+  exit
+fi
+
+if [[ "$mode" == picker-status ]]; then
+  python3 "$project_dir/scripts/default_file_picker.py" status --scope user
+  python3 "$project_dir/scripts/default_file_picker.py" status --scope system || true
+  exit
+fi
+
+if [[ "$mode" == picker-restore ]]; then
+  python3 "$project_dir/scripts/default_file_picker.py" restore --scope user || true
+  if [[ -d /var/lib/ricefield/default-file-picker ]]; then
+    sudo python3 "$project_dir/scripts/default_file_picker.py" restore --scope system
+  fi
   exit
 fi
 
@@ -49,8 +69,15 @@ cargo build --manifest-path "$project_dir/Cargo.toml" --locked --release
 bash "$project_dir/scripts/install_transaction.sh" \
   "$project_dir/target/release/ricefield" "$project_dir"
 
-if [[ "$mode" == install-default ]]; then
+if [[ "$mode" == install-default || "$mode" == install-full ]]; then
   # Never silently sudo or overwrite other users' settings. The defaults
   # transaction records backups and will refuse conflicts on restoration.
   python3 "$project_dir/scripts/default_file_manager.py" enable
+fi
+
+if [[ "$mode" == install-picker || "$mode" == install-full ]]; then
+  sudo python3 "$project_dir/scripts/default_file_picker.py" enable \
+    --scope system --binary "$project_dir/target/release/ricefield"
+  python3 "$project_dir/scripts/default_file_picker.py" enable --scope user
+  echo 'RiceField XDG FileChooser portal enabled and xdg-desktop-portal reloaded.'
 fi
