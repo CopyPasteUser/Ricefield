@@ -12,12 +12,19 @@ use eframe::egui::{
     self, Align2, Color32, FontId, Painter, Pos2, Rect, Response, Sense, Stroke, Vec2,
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum DiffStatus {
+    OnlyHere,
+    Different,
+}
+
 #[derive(Clone, Copy)]
 pub struct FileCellLayout {
     pub width: f32,
     pub height: f32,
     pub grid: bool,
     pub row_index: usize,
+    pub diff: Option<DiffStatus>,
 }
 
 #[derive(Clone, Copy)]
@@ -26,6 +33,7 @@ struct FileCellVisual {
     hovered: bool,
     grid: bool,
     row_index: usize,
+    diff: Option<DiffStatus>,
 }
 
 /// Draw a file cell and return its response so the controller can decide
@@ -53,6 +61,7 @@ pub fn file_cell(
             hovered: response.hovered(),
             grid: layout.grid,
             row_index: layout.row_index,
+            diff: layout.diff,
         },
         thumbnail,
     );
@@ -505,22 +514,80 @@ fn paint_file_cell(
                 egui::StrokeKind::Inside,
             );
         }
+        if shell == ShellKind::Classic && visual.selected {
+            painter.rect_stroke(
+                rect.shrink(1.0),
+                0,
+                Stroke::new(1.0, Color32::from_rgb(0, 0, 128)),
+                egui::StrokeKind::Inside,
+            );
+        }
+        if shell == ShellKind::Ribbon {
+            painter.rect_stroke(
+                rect.shrink(1.0),
+                0,
+                Stroke::new(
+                    1.0,
+                    if visual.selected {
+                        Color32::from_rgb(153, 209, 255)
+                    } else {
+                        Color32::from_rgb(204, 232, 255)
+                    },
+                ),
+                egui::StrokeKind::Inside,
+            );
+        }
+        if shell == ShellKind::Finder && visual.selected {
+            painter.rect_stroke(
+                rect.shrink(1.5),
+                4,
+                Stroke::new(1.0, theme.palette.accent().gamma_multiply(0.55)),
+                egui::StrokeKind::Inside,
+            );
+        }
+        if shell == ShellKind::Chromeos && visual.selected {
+            painter.rect_stroke(
+                rect.shrink2(Vec2::new(5.0, 2.0)),
+                9,
+                Stroke::new(1.0, theme.palette.accent().gamma_multiply(0.65)),
+                egui::StrokeKind::Inside,
+            );
+        }
     }
-    let icon_size = theme.metrics.icon_size;
+    if let Some(diff) = visual.diff {
+        let bar_color = match diff {
+            DiffStatus::OnlyHere => Color32::from_rgb(46, 160, 67),
+            DiffStatus::Different => Color32::from_rgb(210, 153, 34),
+        };
+        painter.rect_filled(
+            Rect::from_min_max(
+                Pos2::new(rect.left() + 1.0, rect.top() + 2.0),
+                Pos2::new(rect.left() + 4.0, rect.bottom() - 2.0),
+            ),
+            1,
+            bar_color,
+        );
+    }
+    let zoom_factor = if visual.grid {
+        (rect.height() / 98.0).clamp(0.75, 1.85)
+    } else {
+        (rect.height() / theme.metrics.row_height.max(18.0)).clamp(0.75, 1.75)
+    };
+    let icon_size = (theme.metrics.icon_size * zoom_factor).clamp(14.0, 48.0);
     let icon_area = if visual.grid {
         Rect::from_center_size(
-            Pos2::new(rect.center().x, rect.top() + 34.0),
-            Vec2::splat(icon_size * 1.6),
+            Pos2::new(rect.center().x, rect.top() + 34.0 * zoom_factor),
+            Vec2::splat(icon_size * 1.55),
         )
     } else {
         Rect::from_center_size(
             Pos2::new(rect.left() + 22.0, rect.center().y),
-            Vec2::splat(icon_size),
+            Vec2::splat(icon_size.min(rect.height() - 4.0)),
         )
     };
     if let Some((texture, size)) = thumbnail {
         let maximum = if visual.grid {
-            Vec2::new(74.0, 55.0)
+            Vec2::new(74.0 * zoom_factor, 55.0 * zoom_factor)
         } else {
             Vec2::splat(icon_size)
         };
@@ -537,6 +604,26 @@ fn paint_file_cell(
         if !file.is_dir {
             paint_type_badge(&painter, icon_area, file.kind());
         }
+    }
+    if file.is_symlink {
+        let badge = Rect::from_min_size(
+            Pos2::new(icon_area.right() - 8.5, icon_area.bottom() - 8.5),
+            Vec2::splat(8.5),
+        );
+        painter.rect_filled(badge, 1, Color32::WHITE);
+        painter.rect_stroke(
+            badge,
+            1,
+            Stroke::new(0.8, Color32::from_rgb(70, 82, 98)),
+            egui::StrokeKind::Inside,
+        );
+        painter.line_segment(
+            [
+                Pos2::new(badge.left() + 2.0, badge.bottom() - 2.0),
+                Pos2::new(badge.right() - 2.0, badge.top() + 2.0),
+            ],
+            Stroke::new(1.1, Color32::from_rgb(35, 95, 190)),
+        );
     }
     if !visual.grid && matches!(shell, ShellKind::Chromeos | ShellKind::Aqua) {
         let name = shorten(

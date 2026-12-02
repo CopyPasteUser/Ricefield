@@ -145,6 +145,13 @@ fn translate(language: Language, source: &'static str) -> &'static str {
         "Case:" => "Groß-/Kleinschreibung:",
         "Unchanged" => "Unverändert",
         "Preserve file extension" => "Dateiendung beibehalten",
+        "Extract here" => "Hier entpacken",
+        "Tags…" => "Tags…",
+        "File tags" => "Datei-Tags",
+        "Compare selected files…" => "Ausgewählte Dateien vergleichen…",
+        "Compare files" => "Dateien vergleichen",
+        "Compare panes" => "Ansichten vergleichen",
+        "Verify SHA-256:" => "SHA-256 prüfen:",
         "Batch rename ({count} items)" => "Stapel-Umbenennung ({count} Elemente)",
         "Preview every new name before applying the changes." => {
             "Alle neuen Namen vor dem Übernehmen prüfen."

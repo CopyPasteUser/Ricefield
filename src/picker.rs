@@ -93,6 +93,17 @@ fn valid_name(name: &str) -> bool {
         && name.len() <= 255
 }
 
+fn is_previewable_image(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "ico"
+            )
+        })
+}
+
 fn file_uri(path: &Path) -> Result<String, String> {
     if !path.is_absolute() {
         return Err("File picker requires an absolute path".into());
@@ -240,6 +251,9 @@ struct Picker {
     focus_address: bool,
     focus_search: bool,
     focus_new_folder: bool,
+    preview_path: Option<PathBuf>,
+    preview_texture: Option<egui::TextureHandle>,
+    preview_dimensions: Option<(u32, u32)>,
 }
 
 impl Picker {
@@ -289,9 +303,52 @@ impl Picker {
             focus_address: false,
             focus_search: false,
             focus_new_folder: false,
+            preview_path: None,
+            preview_texture: None,
+            preview_dimensions: None,
         };
         picker.refresh();
         picker
+    }
+
+    fn update_image_preview(&mut self, ctx: &egui::Context) {
+        let target = if self.selected.len() == 1 {
+            self.selected
+                .iter()
+                .next()
+                .filter(|path| is_previewable_image(path))
+                .cloned()
+        } else {
+            None
+        };
+        if target == self.preview_path {
+            return;
+        }
+        self.preview_path = target.clone();
+        self.preview_texture = None;
+        self.preview_dimensions = None;
+        let Some(path) = target else {
+            return;
+        };
+        let Ok(meta) = std::fs::metadata(&path) else {
+            return;
+        };
+        if !meta.is_file() || meta.len() == 0 || meta.len() > 16 * 1024 * 1024 {
+            return;
+        }
+        let Ok(bytes) = std::fs::read(&path) else {
+            return;
+        };
+        let Ok(img) = image::load_from_memory(&bytes) else {
+            return;
+        };
+        let dims = (img.width(), img.height());
+        let thumb = img.thumbnail(240, 240).to_rgba8();
+        let size = [thumb.width() as usize, thumb.height() as usize];
+        let color = egui::ColorImage::from_rgba_unmultiplied(size, thumb.as_raw());
+        self.preview_texture =
+            Some(ctx.load_texture("picker_image_preview", color, egui::TextureOptions::LINEAR));
+        self.preview_dimensions = Some(dims);
     }
 
     fn folder_mode(&self) -> bool {
@@ -926,6 +983,37 @@ impl eframe::App for Picker {
                     }
                 });
             });
+
+        self.update_image_preview(&ctx);
+        if let Some(texture) = self.preview_texture.as_ref() {
+            let size = texture.size_vec2();
+            let scale = (210.0 / size.x.max(1.0))
+                .min(210.0 / size.y.max(1.0))
+                .min(1.0);
+            let display_size = size * scale;
+            let dims = self.preview_dimensions;
+            let name = self
+                .preview_path
+                .as_ref()
+                .and_then(|p| p.file_name())
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            egui::Panel::right("picker_preview")
+                .resizable(false)
+                .default_size(230.0)
+                .show(ui, |ui| {
+                    ui.vertical_centered(|ui| {
+                        ui.strong("Preview");
+                        ui.add_space(6.0);
+                        ui.image(egui::load::SizedTexture::new(texture.id(), display_size));
+                        ui.add_space(6.0);
+                        ui.small(name);
+                        if let Some((w, h)) = dims {
+                            ui.small(format!("{w} × {h} px"));
+                        }
+                    });
+                });
+        }
 
         egui::CentralPanel::default().show(ui, |ui| {
             let mut resort = false;

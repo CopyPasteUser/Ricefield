@@ -20,7 +20,8 @@ use crate::{
     portal, preview, remote_download, remote_upload, remote_upload_journal, remote_upload_sftp,
     remote_upload_smb,
     shell_components::{self, ToolbarAction},
-    shell_renderer::{self, FileCellLayout, shorten},
+    shell_renderer::{self, DiffStatus, FileCellLayout, shorten},
+    tags,
     theme::{BUILTIN_IDS, ChromeComponent, ShellKind, SidebarPosition, SidebarSection, Theme},
     theme_editor::{self, ThemeEditor},
     theme_events,
@@ -1562,6 +1563,19 @@ enum Dialog {
         generation: u64,
         details: Option<Result<Box<PropertySnapshot>, String>>,
         analysis: Option<Result<String, String>>,
+        verify_hash: String,
+    },
+    Tags {
+        path: PathBuf,
+        tags: Vec<String>,
+        custom: String,
+        error: Option<String>,
+    },
+    CompareFiles {
+        left: PathBuf,
+        right: PathBuf,
+        summary: String,
+        identical: bool,
     },
     Duplicates {
         generation: u64,
@@ -1945,6 +1959,7 @@ pub struct Explorer {
     type_ahead: String,
     type_ahead_at: Option<Instant>,
     last_grid_columns: usize,
+    split_compare: bool,
     refresh_in_flight: bool,
     preview_path: Option<PathBuf>,
     preview_loading: bool,
@@ -2244,6 +2259,7 @@ impl Explorer {
             type_ahead: String::new(),
             type_ahead_at: None,
             last_grid_columns: 1,
+            split_compare: false,
             refresh_in_flight: false,
             preview_path: None,
             preview_loading: false,
@@ -7182,12 +7198,196 @@ impl Explorer {
             generation,
             details: None,
             analysis: None,
+            verify_hash: String::new(),
         });
         if self.property_worker_running {
             self.property_pending = Some((generation, path));
         } else {
             self.start_property_worker(generation, path);
         }
+    }
+
+    fn extract_archive_here(&mut self, path: PathBuf) {
+        if !archive::Format::is_archive(&path) || self.current().remote_uri.is_some() {
+            return;
+        }
+        let destination = path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| self.current().path.clone());
+        let raw_name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "extracted".to_owned());
+        let base_stem = [
+            ".tar.gz", ".tar.xz", ".tar.zst", ".tar.bz2", ".tgz", ".txz", ".zip", ".7z", ".rar",
+            ".tar",
+        ]
+        .iter()
+        .find_map(|ext| {
+            raw_name
+                .to_lowercase()
+                .ends_with(ext)
+                .then(|| raw_name[..raw_name.len() - ext.len()].to_owned())
+        })
+        .filter(|stem| filesystem::valid_name(stem))
+        .unwrap_or_else(|| "extracted".to_owned());
+        let mut folder = base_stem.clone();
+        let mut suffix = 2u32;
+        while destination.join(&folder).exists() && suffix < 1000 {
+            folder = format!("{base_stem} ({suffix})");
+            suffix += 1;
+        }
+        self.status = Some((format!("Extracting into {folder}…"), false));
+        self.start_archive_operation(ArchiveOperation::Extract {
+            path,
+            destination,
+            folder,
+            selected: Vec::new(),
+            password: None,
+        });
+    }
+
+    fn open_tags_dialog(&mut self, path: PathBuf) {
+        match tags::read_tags(&path) {
+            Ok(existing) => {
+                self.dialog = Some(Dialog::Tags {
+                    path,
+                    tags: existing,
+                    custom: String::new(),
+                    error: None,
+                });
+            }
+            Err(error) => {
+                self.dialog = Some(Dialog::Tags {
+                    path,
+                    tags: Vec::new(),
+                    custom: String::new(),
+                    error: Some(error),
+                });
+            }
+        }
+    }
+
+    fn compare_two_files(&mut self, left: PathBuf, right: PathBuf) {
+        const MAX_COMPARE: u64 = 16 * 1024 * 1024;
+        let (Ok(left_meta), Ok(right_meta)) = (fs::metadata(&left), fs::metadata(&right)) else {
+            self.status = Some(("Cannot read metadata for selected files".into(), true));
+            return;
+        };
+        if !left_meta.is_file() || !right_meta.is_file() {
+            self.status = Some(("Select two regular files to compare".into(), true));
+            return;
+        }
+        let left_size = left_meta.len();
+        let right_size = right_meta.len();
+        if left_size > MAX_COMPARE || right_size > MAX_COMPARE {
+            let summary = format!(
+                "Files exceed 16 MiB inline comparison limit.\nLeft:  {} ({})\nRight: {} ({})",
+                left.display(),
+                filesystem::human_size(left_size),
+                right.display(),
+                filesystem::human_size(right_size),
+            );
+            self.dialog = Some(Dialog::CompareFiles {
+                left,
+                right,
+                summary,
+                identical: false,
+            });
+            return;
+        }
+        let (Ok(a), Ok(b)) = (fs::read(&left), fs::read(&right)) else {
+            self.status = Some(("Cannot read file contents for comparison".into(), true));
+            return;
+        };
+        if a == b {
+            let summary = format!(
+                "Files are byte-for-byte identical ({}).",
+                filesystem::human_size(left_size)
+            );
+            self.dialog = Some(Dialog::CompareFiles {
+                left,
+                right,
+                summary,
+                identical: true,
+            });
+            return;
+        }
+        let first_diff = a
+            .iter()
+            .zip(&b)
+            .position(|(x, y)| x != y)
+            .unwrap_or_else(|| a.len().min(b.len()));
+        let mut summary = format!(
+            "Files differ starting at byte {first_diff}.\nLeft:  {}\nRight: {}",
+            filesystem::human_size(left_size),
+            filesystem::human_size(right_size)
+        );
+        if let (Ok(ta), Ok(tb)) = (std::str::from_utf8(&a), std::str::from_utf8(&b)) {
+            let mut shown = 0usize;
+            for (idx, (la, lb)) in ta.lines().zip(tb.lines()).enumerate() {
+                if la != lb {
+                    summary.push_str(&format!(
+                        "\n\nLine {}:\n- {}\n+ {}",
+                        idx + 1,
+                        shorten(la, 90),
+                        shorten(lb, 90)
+                    ));
+                    shown += 1;
+                    if shown >= 5 {
+                        break;
+                    }
+                }
+            }
+        }
+        self.dialog = Some(Dialog::CompareFiles {
+            left,
+            right,
+            summary,
+            identical: false,
+        });
+    }
+
+    fn pane_diff_map(&self, tab_index: usize) -> HashMap<String, DiffStatus> {
+        let mut map = HashMap::new();
+        if !self.split_compare {
+            return map;
+        }
+        let Some((left, right)) = self.split_indices() else {
+            return map;
+        };
+        let other_index = if tab_index == left {
+            right
+        } else if tab_index == right {
+            left
+        } else {
+            return map;
+        };
+        if self.tabs[tab_index].remote_uri.is_some() || self.tabs[other_index].remote_uri.is_some()
+        {
+            return map;
+        }
+        let other: HashMap<String, (bool, u64)> = self.tabs[other_index]
+            .entries
+            .iter()
+            .map(|e| (e.name().into_owned(), (e.is_dir, e.size)))
+            .collect();
+        for entry in self.tabs[tab_index].entries.iter() {
+            let name = entry.name().into_owned();
+            match other.get(&name) {
+                None => {
+                    map.insert(name, DiffStatus::OnlyHere);
+                }
+                Some(&(other_dir, other_size))
+                    if other_dir != entry.is_dir || (!entry.is_dir && other_size != entry.size) =>
+                {
+                    map.insert(name, DiffStatus::Different);
+                }
+                _ => {}
+            }
+        }
+        map
     }
 
     fn start_property_worker(&mut self, generation: u64, path: PathBuf) {
@@ -8899,12 +9099,45 @@ impl Explorer {
     }
 
     fn sidebar_trash_row(&mut self, ui: &mut egui::Ui) {
-        let response = ui
-            .add_sized(
-                [ui.available_width(), 24.0],
-                egui::Button::new(i18n::tr("Trash")),
-            )
-            .on_hover_text("Browse, restore, or empty desktop Trash");
+        let theme = self.theme.clone();
+        let label = i18n::tr("Trash");
+        let active = matches!(self.dialog, Some(Dialog::TrashBrowser { .. }));
+        let response = match theme.shell_kind() {
+            ShellKind::Chromeos => {
+                chromeos::sidebar_response(ui, &theme, label, active, FilesNavIcon::Folder)
+            }
+            ShellKind::Classic => classic98::tree_link(ui, label, active, TreeIcon::Folder),
+            ShellKind::Finder => {
+                finder::sidebar_response(ui, &theme, label, active, FinderNavIcon::Home)
+            }
+            ShellKind::Aqua => {
+                aqua::sidebar_response(ui, &theme, label, active, aqua::AquaNavIcon::Folder)
+            }
+            ShellKind::Ribbon => shell_components::win10_sidebar_response(
+                ui,
+                &theme,
+                label,
+                active,
+                shell_components::Win10NavIcon::Folder,
+            ),
+            ShellKind::Luna => shell_components::luna_link_response(
+                ui,
+                label,
+                true,
+                shell_components::LunaLinkIcon::File,
+            ),
+            ShellKind::Aero => shell_components::aero_sidebar_response(
+                ui,
+                label,
+                active,
+                shell_components::AeroNavIcon::Library,
+            ),
+            ShellKind::Modern => ui.add_sized(
+                [ui.available_width(), 29.0],
+                egui::Button::new(label).selected(active),
+            ),
+        }
+        .on_hover_text("Browse, restore, or empty desktop Trash");
         if response.clicked() {
             self.open_trash_browser();
         }
@@ -10768,6 +11001,20 @@ impl Explorer {
 
                 if let Some((left, right)) = self.split_indices() {
                     let pane_ids = [left, right];
+                    ui.horizontal(|ui| {
+                        let toggle = ui
+                            .add(
+                                egui::Button::new(i18n::tr("Compare panes"))
+                                    .selected(self.split_compare),
+                            )
+                            .on_hover_text("Highlight files that exist only in one pane or differ in size (read-only)");
+                        if toggle.clicked() {
+                            self.split_compare = !self.split_compare;
+                        }
+                        if self.split_compare {
+                            ui.small("Green: only in pane · Amber: size/type differs");
+                        }
+                    });
                     ui.columns(2, |columns| {
                         for (column, index) in columns.iter_mut().zip(pane_ids) {
                             let folder = self.tabs[index]
@@ -10788,6 +11035,18 @@ impl Explorer {
                                     self.tab_command(TabCommand::Activate(index));
                                 }
                                 ui.strong(shorten(&folder, 28));
+                                if self.split_compare {
+                                    let diff = self.pane_diff_map(index);
+                                    let only = diff
+                                        .values()
+                                        .filter(|&&s| s == DiffStatus::OnlyHere)
+                                        .count();
+                                    let changed = diff
+                                        .values()
+                                        .filter(|&&s| s == DiffStatus::Different)
+                                        .count();
+                                    ui.small(format!("(+{only} / ≠{changed})"));
+                                }
                             });
                             column.separator();
                             self.file_area(column, index);
@@ -11512,6 +11771,7 @@ impl Explorer {
         } else {
             width
         };
+        let diff_map = self.pane_diff_map(tab_index);
         let output = scroll_area.show_rows(ui, row_height, rows, |ui, range| {
             for row in range {
                 ui.horizontal(|ui| {
@@ -11523,6 +11783,7 @@ impl Explorer {
                             .get(visible_index)
                             .and_then(|index| entries.get(*index));
                         if let Some(entry) = entry {
+                            let diff = diff_map.get(entry.name().as_ref()).copied();
                             let rect = self.file_item(
                                 ui,
                                 entry,
@@ -11533,6 +11794,7 @@ impl Explorer {
                                     height: row_height,
                                     grid,
                                     row_index: visible_index,
+                                    diff,
                                 },
                             );
                             rendered_rows.push((rect, visible_index));
@@ -11670,10 +11932,15 @@ impl Explorer {
             if !entry.is_dir
                 && self.current().remote_uri.is_none()
                 && archive::Format::is_archive(&entry.path)
-                && ui.button("Browse / extract archive…").clicked()
             {
-                self.open_archive_browse(entry.path.clone());
-                ui.close();
+                if ui.button(i18n::tr("Extract here")).clicked() {
+                    self.extract_archive_here(entry.path.clone());
+                    ui.close();
+                }
+                if ui.button("Browse / extract archive…").clicked() {
+                    self.open_archive_browse(entry.path.clone());
+                    ui.close();
+                }
             }
             if ui.button("Preview").clicked() {
                 self.open_preview(entry.path.clone());
@@ -11867,6 +12134,20 @@ impl Explorer {
                     self.select_entry(entry, index, Modifiers::default());
                 }
                 self.ask_delete();
+                ui.close();
+            }
+            if self.current().remote_uri.is_none() && ui.button(i18n::tr("Tags…")).clicked() {
+                self.open_tags_dialog(entry.path.clone());
+                ui.close();
+            }
+            if self.current().remote_uri.is_none()
+                && self.current().selected.len() == 2
+                && ui.button(i18n::tr("Compare selected files…")).clicked()
+            {
+                let selected = self.selected_paths();
+                if let [left, right] = selected.as_slice() {
+                    self.compare_two_files(left.clone(), right.clone());
+                }
                 ui.close();
             }
             if ui.button("Properties").clicked() {
@@ -12585,6 +12866,132 @@ impl Explorer {
                         },
                     );
                 }
+                Dialog::Tags {
+                    path,
+                    tags: current_tags,
+                    custom,
+                    error,
+                } => {
+                    shell_components::show_dialog(
+                        context,
+                        i18n::tr("File tags"),
+                        true,
+                        Some(440.0),
+                        |ui| {
+                            ui.small(path.display().to_string());
+                            ui.small("Stored in standard Linux user.xdg.tags extended attribute.");
+                            ui.separator();
+                            ui.horizontal_wrapped(|ui| {
+                                for preset in tags::PRESET_TAGS {
+                                    let active = current_tags
+                                        .iter()
+                                        .any(|tag| tag.eq_ignore_ascii_case(preset));
+                                    if ui.selectable_label(active, *preset).clicked() {
+                                        if active {
+                                            current_tags
+                                                .retain(|tag| !tag.eq_ignore_ascii_case(preset));
+                                        } else if current_tags.len() < tags::MAX_TAG_COUNT {
+                                            current_tags.push((*preset).to_owned());
+                                        }
+                                    }
+                                }
+                            });
+                            if !current_tags.is_empty() {
+                                ui.separator();
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label("Active:");
+                                    let mut remove_idx = None;
+                                    for (idx, tag) in current_tags.iter().enumerate() {
+                                        if ui.small_button(format!("{tag} ×")).clicked() {
+                                            remove_idx = Some(idx);
+                                        }
+                                    }
+                                    if let Some(idx) = remove_idx {
+                                        current_tags.remove(idx);
+                                    }
+                                });
+                            }
+                            ui.horizontal(|ui| {
+                                ui.label("Custom tag:");
+                                ui.text_edit_singleline(custom);
+                                if ui.button("Add").clicked()
+                                    && let Some(clean) = tags::normalize_tag(custom)
+                                {
+                                    if !current_tags.iter().any(|t| t.eq_ignore_ascii_case(&clean))
+                                        && current_tags.len() < tags::MAX_TAG_COUNT
+                                    {
+                                        current_tags.push(clean);
+                                    }
+                                    custom.clear();
+                                }
+                            });
+                            if let Some(msg) = error.as_deref() {
+                                ui.colored_label(Color32::RED, msg);
+                            }
+                            ui.separator();
+                            ui.horizontal(|ui| {
+                                if ui.button(i18n::tr("Save")).clicked() {
+                                    match tags::write_tags(path, current_tags) {
+                                        Ok(()) => {
+                                            dismiss = true;
+                                        }
+                                        Err(err) => {
+                                            *error = Some(err);
+                                        }
+                                    }
+                                }
+                                if ui.button(i18n::tr("Cancel")).clicked() {
+                                    dismiss = true;
+                                }
+                            });
+                        },
+                    );
+                }
+                Dialog::CompareFiles {
+                    left,
+                    right,
+                    summary,
+                    identical,
+                } => {
+                    shell_components::show_dialog(
+                        context,
+                        i18n::tr("Compare files"),
+                        true,
+                        Some(560.0),
+                        |ui| {
+                            ui.small(format!("Left:  {}", left.display()));
+                            ui.small(format!("Right: {}", right.display()));
+                            ui.separator();
+                            ui.colored_label(
+                                if *identical {
+                                    Color32::from_rgb(38, 138, 62)
+                                } else {
+                                    Color32::from_rgb(185, 110, 20)
+                                },
+                                if *identical {
+                                    "Identical ✓"
+                                } else {
+                                    "Different"
+                                },
+                            );
+                            egui::ScrollArea::vertical()
+                                .max_height(260.0)
+                                .show(ui, |ui| {
+                                    ui.monospace(summary.as_str());
+                                });
+                            ui.separator();
+                            ui.horizontal(|ui| {
+                                if ui.button("Open in Meld").clicked() {
+                                    let _ = Command::new("meld").arg(left).arg(right).spawn();
+                                    dismiss = true;
+                                }
+                                if ui.button(i18n::tr("Close")).clicked() {
+                                    dismiss = true;
+                                }
+                            });
+                        },
+                    );
+                }
                 Dialog::Duplicates { result, .. } => {
                     shell_components::show_dialog(
                         context,
@@ -13093,8 +13500,8 @@ impl Explorer {
                     acl_permissions,
                     details,
                     analysis,
+                    verify_hash,
                     generation,
-                    ..
                 } => {
                     let (max_width, max_height, body_height) =
                         properties_dialog_limits(context.content_rect().size());
@@ -13102,7 +13509,7 @@ impl Explorer {
                         .collapsible(false)
                         .resizable(true)
                         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-                        .default_width(460.0_f32.min(max_width))
+                        .default_width(480.0_f32.min(max_width))
                         .max_width(max_width)
                         .max_height(max_height)
                         .show(context, |ui| {
@@ -13160,6 +13567,48 @@ impl Explorer {
                                                     ui.label(
                                                         egui::RichText::new(result.as_str()).monospace(),
                                                     );
+                                                    if !snapshot.is_dir {
+                                                        ui.horizontal(|ui| {
+                                                            ui.label(i18n::tr("Verify SHA-256:"));
+                                                            ui.add_sized(
+                                                                [220.0, 22.0],
+                                                                egui::TextEdit::singleline(
+                                                                    verify_hash,
+                                                                )
+                                                                .hint_text("Paste expected hash…"),
+                                                            );
+                                                            let expected =
+                                                                verify_hash.trim().to_ascii_lowercase();
+                                                            if !expected.is_empty() {
+                                                                let computed = result
+                                                                    .split_whitespace()
+                                                                    .find(|tok| {
+                                                                        tok.len() == 64
+                                                                            && tok.bytes().all(|b| {
+                                                                                b.is_ascii_hexdigit()
+                                                                            })
+                                                                    })
+                                                                    .map(str::to_ascii_lowercase);
+                                                                if computed.as_deref()
+                                                                    == Some(expected.as_str())
+                                                                {
+                                                                    ui.colored_label(
+                                                                        Color32::from_rgb(
+                                                                            38, 138, 62,
+                                                                        ),
+                                                                        "Match ✓",
+                                                                    );
+                                                                } else {
+                                                                    ui.colored_label(
+                                                                        Color32::from_rgb(
+                                                                            176, 46, 43,
+                                                                        ),
+                                                                        "Mismatch ✗",
+                                                                    );
+                                                                }
+                                                            }
+                                                        });
+                                                    }
                                                 }
                                                 Err(error) => {
                                                     ui.colored_label(Color32::RED, error.as_str());
@@ -13172,6 +13621,46 @@ impl Explorer {
                                         ui.separator();
                                         if snapshot.is_symlink {
                                             ui.label("Symlink permissions cannot be changed here.");
+                                        }
+                                        if !snapshot.is_symlink
+                                            && let Ok(mut bits) =
+                                                u32::from_str_radix(mode.trim(), 8)
+                                            && bits <= 0o777
+                                        {
+                                            let mut changed_bits = false;
+                                            egui::Grid::new("rwx_matrix")
+                                                .num_columns(4)
+                                                .spacing([12.0, 4.0])
+                                                .show(ui, |ui| {
+                                                    ui.strong("Permissions");
+                                                    ui.strong("Read");
+                                                    ui.strong("Write");
+                                                    ui.strong("Exec");
+                                                    ui.end_row();
+                                                    for (row_label, shift) in [
+                                                        ("Owner", 6u32),
+                                                        ("Group", 3u32),
+                                                        ("Others", 0u32),
+                                                    ] {
+                                                        ui.label(row_label);
+                                                        for bit in [4u32, 2, 1] {
+                                                            let mask = bit << shift;
+                                                            let mut on = (bits & mask) != 0;
+                                                            if ui.checkbox(&mut on, "").changed() {
+                                                                if on {
+                                                                    bits |= mask;
+                                                                } else {
+                                                                    bits &= !mask;
+                                                                }
+                                                                changed_bits = true;
+                                                            }
+                                                        }
+                                                        ui.end_row();
+                                                    }
+                                                });
+                                            if changed_bits {
+                                                *mode = format!("{bits:03o}");
+                                            }
                                         }
                                         if !snapshot.is_symlink && !snapshot.is_dir {
                                             use std::os::unix::fs::PermissionsExt;
@@ -13802,6 +14291,7 @@ mod tests {
             height: 30.0,
             grid: false,
             row_index: 0,
+            diff: None,
         };
         let row = Rect::from_min_size(Pos2::new(210.0, 100.0), Vec2::new(900.0, 30.0));
         assert!(marquee_from_list_whitespace(
@@ -14640,6 +15130,7 @@ mod tests {
             generation: 8,
             details: None,
             analysis: None,
+            verify_hash: String::new(),
         });
         let result = || PropertySnapshot {
             lines: vec![("Type".into(), "File".into())],

@@ -34,6 +34,7 @@ mod remote_upload_sftp;
 mod remote_upload_smb;
 mod shell_components;
 mod shell_renderer;
+mod tags;
 mod theme;
 mod theme_editor;
 mod theme_events;
