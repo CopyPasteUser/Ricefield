@@ -42,26 +42,26 @@ RiceField does not just recolor the same toolbar. Each *rice* has its own naviga
 
 </details>
 
-**[Open the full screenshot gallery →](docs/screenshots/README.md)** — real screenshots of the running application, including split views, compact layouts, menus and dialogs. No screenshot files are modified by this README.
+**[Open the full screenshot gallery →](docs/screenshots/README.md)** — fresh, unedited native captures of all seven interfaces, including split views with pane comparison, compact layouts, menus, properties and dialogs.
 
 ## Built for everyday file work
 
 | Area | What RiceField provides |
 | --- | --- |
-| **Navigate** | Tabs, separate windows, two-pane split view, breadcrumbs, history, favorites and Places |
-| **Organize** | Copy, move, rename, trash, duplicate, symbolic links, clipboard operations, multi-selection and drag selection |
-| **Work faster** | Search and filtering, previews and thumbnails, file properties, `Open With`, folder-background context actions and a terminal launcher |
-| **Keep control** | Per-transfer conflict choices, non-overwriting operations, transfer queue/history, eligible session Undo and recovery inspection |
-| **Open archives** | Browse and extract ZIP, TAR, 7z and RAR archives using libarchive |
+| **Navigate** | Tabs (middle-click to close), separate windows, two-pane split view (`F3`) with read-only **Compare panes** diff, breadcrumbs, history (including mouse Back/Forward), full keyboard & type-ahead navigation, Places, Trash browser and bookmarks |
+| **Organize** | Copy, move, rename, batch rename (regex, numbering, case conversion & preserve extension), desktop Trash browser/restore/empty, duplicate, symbolic links, `user.xdg.tags`, clipboard operations, multi-selection, drag selection, invert & glob selection |
+| **Work faster** | Live `inotify` auto-refresh, List/Compact/Icon views, smooth zoom (`Ctrl++`/`-`/`0`/scroll), optional single-click open, `~/Templates` document creation, User Custom Actions (Thunar UCA style), search & filters, 2-file comparison, previews & thumbnails, `rwx` permission matrix, SHA-256 verification, `Open With` (+ Set as default) and terminal launcher (`F4`) |
+| **Keep control** | Per-transfer conflict choices, non-overwriting operations, transfer queue/history, eligible session Undo, selection byte totals, volume free space (`statvfs`) and recovery inspection |
+| **Open archives** | 1-click **Extract here** plus full archive browser, verification and creation for ZIP, TAR, 7z and RAR using libarchive |
 | **Connect storage** | SMB, SFTP, WebDAV and MTP browsing; mounted local/network volumes and UDisks2/Polkit device actions |
-| **Customize** | Seven built-in rice profiles, editable TOML themes and optional live RiceBowl theme integration |
+| **Customize & integrate** | Seven built-in rice profiles, editable TOML themes, optional live RiceBowl integration, reversible default file-manager setup and a hardened XDG FileChooser portal with image preview |
 
 ### A few everyday workflows
 
-- **Right-click empty folder space** to create a folder or file, paste, open the location in another tab/window, launch a terminal there or inspect the folder's properties.
-- **Press `F3`** for split view. Each pane has its own location; file actions target the focused pane.
-- **Press `Ctrl+N`** to create a folder, **`Ctrl+T`** for another tab, **`Ctrl+H`** to show hidden files.
-- **Use `Ctrl+Shift+D`** to start an external drag via an installed `ripdrag` or `dragon` helper.
+- **Right-click empty folder space** to create a folder, empty file or document from `~/Templates`, paste, run custom actions, open a terminal (`F4`) or inspect folder properties.
+- **Press `F3`** for split view and toggle **Compare panes** to highlight files that exist only in one folder or differ in size.
+- **Type directly in a folder** for instant type-ahead jumping, use **Arrow / Home / End / Backspace**, **Middle-click** folders or Places for new tabs, or **Ctrl+Scroll** to zoom.
+- **Right-click archives** for 1-click **Extract here**, **two files** to compare them, or any item for **Tags…**, **Properties** (`rwx` matrix + SHA-256 check) and **Custom Actions**.
 
 The [user guide](docs/USAGE.md) covers shortcuts, search behavior, transfers, mounted devices, network locations and recovery in detail.
 
