@@ -383,14 +383,21 @@ incomplete scan as exhaustive. The normal file operation journal is separate.
 | Ctrl+PageUp / Ctrl+PageDown | Previous / next tab |
 | Ctrl+Shift+PageUp / Ctrl+Shift+PageDown | Reorder active tab |
 | F3 / Ctrl+Shift+N | Split view / separate window |
-| Alt+Left / Alt+Right / Alt+Up | Back / forward / parent |
+| Alt+Left / Alt+Right / Mouse Back & Forward | Back / forward |
+| Alt+Up / Backspace / Alt+Home | Parent folder / Home |
+| Arrow keys / Home / End / PageUp / PageDown | Navigate files (add Shift to extend selection) |
+| Type letters in file view | Type-ahead quick jump to matching filename |
 | Ctrl+L / Ctrl+F | Address bar / search |
-| Ctrl+R / Ctrl+H | Refresh / hidden files |
+| Ctrl+R / F5 / Ctrl+H / F9 | Refresh / hidden files / toggle sidebar |
+| F4 | Open terminal in current folder |
 | Ctrl+C / Ctrl+X / Ctrl+V | Copy / cut / paste |
 | Ctrl+Shift+C | Copy paths as plain text |
 | Ctrl+N / F2 | New folder / rename or batch rename |
 | Delete / Shift+Delete | Trash / confirmed permanent delete |
-| Ctrl+A / Ctrl+D / Alt+Enter | Select all / duplicate / properties |
+| Ctrl+A / Ctrl+I / Ctrl+S | Select all / invert selection / select by glob pattern |
+| Ctrl+D / Alt+Enter | Duplicate / properties |
+| Ctrl++ / Ctrl+- / Ctrl+0 / Ctrl+Scroll | Zoom in / zoom out / reset zoom |
+| Middle-click on folder / Place | Open in new tab |
 | Space / Escape | Toggle Quick Look / dismiss the active preview or dialog |
 | Ctrl-click / Shift-click | Toggle selection / select a range |
 

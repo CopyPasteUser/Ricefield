@@ -150,6 +150,9 @@ pub struct Config {
     pub session_active: usize,
     pub session_histories: Vec<StoredHistory>,
     pub session_closed: Vec<StoredClosedTab>,
+    pub zoom_level: f32,
+    pub single_click_open: bool,
+    pub custom_actions: Vec<crate::custom_actions::CustomAction>,
 }
 
 impl Default for Config {
@@ -181,6 +184,9 @@ impl Default for Config {
             session_active: 0,
             session_histories: Vec::new(),
             session_closed: Vec::new(),
+            zoom_level: 1.0,
+            single_click_open: false,
+            custom_actions: Vec::new(),
         }
     }
 }
@@ -246,6 +252,42 @@ pub fn sidebar_places() -> Vec<(&'static str, PathBuf)> {
     sidebar_places_from_config(&home, &contents)
 }
 
+/// Discover regular template files from `XDG_TEMPLATES_DIR` (falling back to
+/// `~/Templates`), matching Thunar's "Create Document" menu. Called off the UI thread.
+pub fn list_templates() -> Vec<(String, PathBuf)> {
+    let home = home();
+    let config_dir = env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".config"));
+    let contents = fs::read_to_string(config_dir.join("user-dirs.dirs")).unwrap_or_default();
+    let dir = xdg_user_dir(&home, &contents, "XDG_TEMPLATES_DIR")
+        .filter(|path| path.is_dir())
+        .unwrap_or_else(|| home.join("Templates"));
+    list_templates_in(&dir)
+}
+
+fn list_templates_in(dir: &Path) -> Vec<(String, PathBuf)> {
+    let Ok(read_dir) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut items = Vec::new();
+    for entry in read_dir.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
+        let path = entry.path();
+        if fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file()) {
+            items.push((name, path));
+            if items.len() >= 64 {
+                break;
+            }
+        }
+    }
+    items.sort_by_key(|a| a.0.to_lowercase());
+    items
+}
+
 pub fn config_file() -> PathBuf {
     let root = env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
@@ -254,6 +296,13 @@ pub fn config_file() -> PathBuf {
 }
 
 impl Config {
+    pub fn clamped_zoom(&self) -> f32 {
+        if self.zoom_level.is_finite() {
+            self.zoom_level.clamp(0.6, 2.0)
+        } else {
+            1.0
+        }
+    }
     /// Only deliberately saved local searches survive restart. Never check
     /// mount availability while restoring config or save transient queries.
     pub fn saved_searches(&self) -> Vec<SavedSearch> {
@@ -911,5 +960,41 @@ mod tests {
         config.remember_navigation(&[], &[]);
         assert!(config.session_closed.is_empty());
         assert!(config.session_histories.is_empty());
+    }
+
+    #[test]
+    fn templates_zoom_and_custom_actions_roundtrip_safely() {
+        let dir = env::temp_dir().join(format!("ricefield-templates-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("subfolder")).unwrap();
+        fs::write(dir.join("Note.md"), b"# Title\n").unwrap();
+        fs::write(dir.join(".hidden.txt"), b"skip").unwrap();
+        let templates = list_templates_in(&dir);
+        assert_eq!(templates.len(), 1);
+        assert_eq!(templates[0].0, "Note.md");
+        let _ = fs::remove_dir_all(&dir);
+
+        let mut config = Config {
+            zoom_level: 9.0,
+            single_click_open: true,
+            ..Config::default()
+        };
+        assert_eq!(config.clamped_zoom(), 2.0);
+        config.zoom_level = f32::NAN;
+        assert_eq!(config.clamped_zoom(), 1.0);
+        config.zoom_level = 1.2;
+        config
+            .custom_actions
+            .push(crate::custom_actions::CustomAction {
+                name: "Open in Editor".into(),
+                command: "code %F".into(),
+                ..crate::custom_actions::CustomAction::default()
+            });
+        let encoded = toml::to_string(&config).unwrap();
+        let decoded: Config = toml::from_str(&encoded).unwrap();
+        assert_eq!(decoded.zoom_level, 1.2);
+        assert!(decoded.single_click_open);
+        assert_eq!(decoded.custom_actions.len(), 1);
+        assert_eq!(decoded.custom_actions[0].name, "Open in Editor");
     }
 }

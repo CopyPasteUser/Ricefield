@@ -5,7 +5,8 @@ use crate::{
     classic98::{self, ClassicAction, ClassicContext, TreeIcon},
     clipboard,
     config::{self, Config},
-    desktop, discovery, duplicates,
+    custom_actions::{self, CustomAction},
+    desktop, dir_watch, discovery, duplicates,
     file_view::{self, natural_cmp},
     filesystem::{self, Action, ConflictPolicy, Entry, Progress},
     finder::{self, FinderAction, FinderContext, FinderNavIcon},
@@ -24,7 +25,7 @@ use crate::{
     theme_editor::{self, ThemeEditor},
     theme_events,
     thumbnail::ThumbnailManager,
-    transfer_history,
+    transfer_history, trash_view,
     volume::{self, MountCredentials, VolumeAction},
     win10::{self, RibbonAction, RibbonContext, RibbonPage},
 };
@@ -433,6 +434,8 @@ struct Tab {
     error: Option<String>,
     scan_warning: Option<String>,
     dir_mtime: Option<SystemTime>,
+    free_space: Option<u64>,
+    scroll_to_selected: Option<usize>,
     recursive_search: bool,
     content_search: bool,
     search_pending: Option<Instant>,
@@ -474,6 +477,8 @@ impl Tab {
             error: None,
             scan_warning: None,
             dir_mtime: None,
+            free_space: None,
+            scroll_to_selected: None,
             recursive_search: false,
             content_search: false,
             search_pending: None,
@@ -957,6 +962,7 @@ struct ScanResult {
     result: std::io::Result<filesystem::FolderScan>,
     folded_names: file_view::FoldedNames,
     dir_mtime: Option<SystemTime>,
+    free_space: Option<u64>,
 }
 
 struct ViewResult {
@@ -985,6 +991,14 @@ struct RefreshResult {
     volumes: Vec<filesystem::MountedVolume>,
     device_volumes: Vec<crate::udisks2::DeviceVolume>,
     places: Vec<(&'static str, PathBuf)>,
+    templates: Vec<(String, PathBuf)>,
+}
+
+type OpenWithResult = Result<(String, Vec<String>), String>;
+
+enum TrashEvent {
+    Listed(Result<Vec<trash_view::TrashEntry>, String>),
+    ActionDone(Result<String, String>),
 }
 
 enum KeyringEvent {
@@ -1481,6 +1495,7 @@ enum NameMode {
     Folder(PathBuf),
     File(PathBuf),
     Rename(PathBuf),
+    FromTemplate { parent: PathBuf, template: PathBuf },
 }
 
 impl NameMode {
@@ -1497,6 +1512,11 @@ impl NameMode {
             Self::Rename(source) => Action::Rename {
                 source: source.clone(),
                 name,
+            },
+            Self::FromTemplate { parent, template } => Action::CopyAs {
+                source: template.clone(),
+                destination: parent.clone(),
+                name: std::ffi::OsString::from(name),
             },
         }
     }
@@ -1517,6 +1537,8 @@ enum Dialog {
         numbering: bool,
         number_start: u32,
         number_width: usize,
+        case: filesystem::RenameCase,
+        preserve_extension: bool,
     },
     PasteOptions {
         clipboard: Clipboard,
@@ -1548,7 +1570,21 @@ enum Dialog {
     OpenWith {
         path: PathBuf,
         generation: u64,
-        apps: Option<Result<Vec<String>, String>>,
+        apps: Option<Result<(String, Vec<String>), String>>,
+    },
+    SelectPattern {
+        pattern: String,
+    },
+    TrashBrowser {
+        loading: bool,
+        entries: Result<Vec<trash_view::TrashEntry>, String>,
+        selected: BTreeSet<std::ffi::OsString>,
+        confirm_empty: bool,
+    },
+    CustomActions {
+        draft: CustomAction,
+        editing: Option<usize>,
+        error: Option<String>,
     },
     ThemeEditor(Box<ThemeEditor>),
 }
@@ -1824,8 +1860,10 @@ pub struct Explorer {
     duplicate_receiver: Receiver<(u64, Result<duplicates::Report, String>)>,
     duplicate_generation: u64,
     duplicate_cancel: Arc<AtomicBool>,
-    open_with_sender: Sender<(u64, Result<Vec<String>, String>)>,
-    open_with_receiver: Receiver<(u64, Result<Vec<String>, String>)>,
+    open_with_sender: Sender<(u64, OpenWithResult)>,
+    open_with_receiver: Receiver<(u64, OpenWithResult)>,
+    trash_sender: Sender<TrashEvent>,
+    trash_receiver: Receiver<TrashEvent>,
     portal_sender: Sender<Result<(), String>>,
     portal_receiver: Receiver<Result<(), String>>,
     open_with_generation: u64,
@@ -1902,6 +1940,11 @@ pub struct Explorer {
     device_volumes: Vec<crate::udisks2::DeviceVolume>,
     last_refresh_check: Instant,
     places: Vec<(&'static str, PathBuf)>,
+    templates: Vec<(String, PathBuf)>,
+    dir_watcher: Option<dir_watch::DirWatcher>,
+    type_ahead: String,
+    type_ahead_at: Option<Instant>,
+    last_grid_columns: usize,
     refresh_in_flight: bool,
     preview_path: Option<PathBuf>,
     preview_loading: bool,
@@ -1980,6 +2023,7 @@ impl Explorer {
         let (analysis_sender, analysis_receiver) = mpsc::channel();
         let (duplicate_sender, duplicate_receiver) = mpsc::channel();
         let (open_with_sender, open_with_receiver) = mpsc::channel();
+        let (trash_sender, trash_receiver) = mpsc::channel();
         let (portal_sender, portal_receiver) = mpsc::channel();
         let (op_sender, op_receiver) = mpsc::channel();
         let (paste_preview_sender, paste_preview_receiver) = mpsc::channel();
@@ -2114,6 +2158,8 @@ impl Explorer {
             duplicate_cancel: Arc::new(AtomicBool::new(false)),
             open_with_sender,
             open_with_receiver,
+            trash_sender,
+            trash_receiver,
             portal_sender,
             portal_receiver,
             open_with_generation: 0,
@@ -2193,6 +2239,11 @@ impl Explorer {
             device_volumes: Vec::new(),
             last_refresh_check: Instant::now() - Duration::from_secs(3),
             places: vec![("Home", config::home()), ("Filesystem", PathBuf::from("/"))],
+            templates: Vec::new(),
+            dir_watcher: None,
+            type_ahead: String::new(),
+            type_ahead_at: None,
+            last_grid_columns: 1,
             refresh_in_flight: false,
             preview_path: None,
             preview_loading: false,
@@ -2977,6 +3028,7 @@ impl Explorer {
                         result: Err(error),
                         folded_names: file_view::FoldedNames::default(),
                         dir_mtime: None,
+                        free_space: None,
                     });
                     return;
                 }
@@ -3002,6 +3054,7 @@ impl Explorer {
             let dir_mtime = std::fs::metadata(&path)
                 .and_then(|meta| meta.modified())
                 .ok();
+            let free_space = filesystem::free_space(&path);
             if cancel.load(Ordering::Relaxed) {
                 return;
             }
@@ -3017,6 +3070,7 @@ impl Explorer {
                 result,
                 folded_names,
                 dir_mtime,
+                free_space,
             });
         });
     }
@@ -4411,6 +4465,7 @@ impl Explorer {
         }
         while let Ok(result) = self.refresh_receiver.try_recv() {
             self.places = result.places;
+            self.templates = result.templates;
             self.refresh_in_flight = false;
             self.volumes = result.volumes;
             self.device_volumes = result.device_volumes;
@@ -4423,6 +4478,41 @@ impl Explorer {
                     self.scan(index);
                 }
             }
+        }
+        let mut refresh_trash = false;
+        while let Ok(event) = self.trash_receiver.try_recv() {
+            match event {
+                TrashEvent::Listed(result) => {
+                    if let Some(Dialog::TrashBrowser {
+                        loading,
+                        entries,
+                        selected,
+                        ..
+                    }) = self.dialog.as_mut()
+                    {
+                        *loading = false;
+                        if let Ok(ref list) = result {
+                            let valid: HashSet<&std::ffi::OsStr> =
+                                list.iter().map(|entry| entry.id.as_os_str()).collect();
+                            selected.retain(|id| valid.contains(id.as_os_str()));
+                        }
+                        *entries = result;
+                    }
+                }
+                TrashEvent::ActionDone(result) => {
+                    self.status = Some(match result {
+                        Ok(message) => (message, false),
+                        Err(error) => (error, true),
+                    });
+                    self.refresh_all();
+                    if matches!(self.dialog, Some(Dialog::TrashBrowser { .. })) {
+                        refresh_trash = true;
+                    }
+                }
+            }
+        }
+        if refresh_trash {
+            self.reload_trash_browser();
         }
         while let Ok(result) = self.volume_receiver.try_recv() {
             self.volume_busy = false;
@@ -4507,6 +4597,7 @@ impl Explorer {
                 let tab = &mut self.tabs[index];
                 tab.loading = false;
                 tab.dir_mtime = message.dir_mtime;
+                tab.free_space = message.free_space;
                 match message.result {
                     Ok(scan) => {
                         if tab.path != message.path {
@@ -6403,7 +6494,32 @@ impl Explorer {
                 || self.volume_unlock_target.is_some()
                 || self.volume_confirm.is_some()
             {
-                break;
+                return;
+            }
+        }
+        let typing = context.egui_wants_keyboard_input() || self.focus_address || self.focus_search;
+        if !typing {
+            let text_events: Vec<String> = context.input(|input| {
+                if input.modifiers.command || input.modifiers.alt || input.modifiers.ctrl {
+                    return Vec::new();
+                }
+                input
+                    .events
+                    .iter()
+                    .filter_map(|event| match event {
+                        egui::Event::Text(text)
+                            if !text.is_empty()
+                                && text != " "
+                                && text.chars().all(|ch| !ch.is_control()) =>
+                        {
+                            Some(text.clone())
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            });
+            for text in text_events {
+                self.handle_type_ahead(&text);
             }
         }
     }
@@ -6589,6 +6705,41 @@ impl Explorer {
                     self.file_command(FileCommand::Trash);
                 }
             }
+            if self.current().remote_uri.is_none() && !ctrl && !alt {
+                let cols = self.last_grid_columns.max(1) as isize;
+                if down {
+                    self.move_keyboard_selection(cols, shift);
+                } else if up {
+                    self.move_keyboard_selection(-cols, shift);
+                } else if right && cols > 1 {
+                    self.move_keyboard_selection(1, shift);
+                } else if left && cols > 1 {
+                    self.move_keyboard_selection(-1, shift);
+                } else if key == Key::Home {
+                    self.jump_keyboard_selection(0, shift);
+                } else if key == Key::End {
+                    let last = self.current().visible.len().saturating_sub(1);
+                    self.jump_keyboard_selection(last, shift);
+                } else if page_down {
+                    self.move_keyboard_selection(cols * 10, shift);
+                } else if page_up {
+                    self.move_keyboard_selection(-(cols * 10), shift);
+                } else if key == Key::Backspace {
+                    self.navigation_command(NavigationCommand::Parent);
+                }
+            }
+            if ctrl && key == Key::I && !alt && !shift {
+                self.invert_selection();
+            }
+            if ctrl && key == Key::S && !alt && !shift && self.current().remote_uri.is_none() {
+                self.dialog = Some(Dialog::SelectPattern {
+                    pattern: "*".to_owned(),
+                });
+            }
+            if key == Key::F4 && !ctrl && !alt && self.current().remote_uri.is_none() {
+                let path = self.current().path.clone();
+                self.open_terminal_for(path);
+            }
             if enter && !alt && self.current().selected.len() == 1 {
                 let selected = self.selected_paths();
                 if let Some(entry) = self
@@ -6601,6 +6752,25 @@ impl Explorer {
                     self.activate(&entry);
                 }
             }
+        }
+        if ctrl && (key == Key::Plus || key == Key::Equals) && !alt {
+            self.adjust_zoom(0.1);
+        }
+        if ctrl && key == Key::Minus && !alt {
+            self.adjust_zoom(-0.1);
+        }
+        if ctrl && key == Key::Num0 && !alt {
+            self.reset_zoom();
+        }
+        if key == Key::F5 && !ctrl && !alt {
+            self.navigation_command(NavigationCommand::Refresh);
+        }
+        if key == Key::F9 && !ctrl && !alt {
+            self.config.show_sidebar = !self.config.show_sidebar;
+            self.dirty_config = true;
+        }
+        if alt && key == Key::Home && !ctrl {
+            self.navigate(config::home());
         }
         if ctrl && h {
             self.navigation_command(NavigationCommand::Hidden);
@@ -6641,6 +6811,8 @@ impl Explorer {
                     numbering: false,
                     number_start: 1,
                     number_width: 3,
+                    case: filesystem::RenameCase::Unchanged,
+                    preserve_extension: true,
                 });
             }
             return;
@@ -6715,9 +6887,269 @@ impl Explorer {
         let cancelled = Arc::clone(&self.open_with_cancel);
         let sender = self.open_with_sender.clone();
         thread::spawn(move || {
-            let result = open_with::applications(&path, &cancelled);
+            let result = open_with::applications_with_mime(&path, &cancelled);
             let _ = sender.send((generation, result));
         });
+    }
+
+    fn open_trash_browser(&mut self) {
+        self.dialog = Some(Dialog::TrashBrowser {
+            loading: true,
+            entries: Ok(Vec::new()),
+            selected: BTreeSet::new(),
+            confirm_empty: false,
+        });
+        self.reload_trash_browser();
+    }
+
+    fn reload_trash_browser(&mut self) {
+        if let Some(Dialog::TrashBrowser { loading, .. }) = self.dialog.as_mut() {
+            *loading = true;
+        }
+        let sender = self.trash_sender.clone();
+        thread::spawn(move || {
+            let _ = sender.send(TrashEvent::Listed(trash_view::list_trash()));
+        });
+    }
+
+    fn restore_trash_items(&mut self, ids: Vec<std::ffi::OsString>) {
+        if ids.is_empty() {
+            return;
+        }
+        let sender = self.trash_sender.clone();
+        thread::spawn(move || {
+            let mut restored = 0usize;
+            for id in ids {
+                match trash_view::restore_entry(&id) {
+                    Ok(_) => restored += 1,
+                    Err(error) => {
+                        let _ = sender.send(TrashEvent::ActionDone(Err(if restored > 0 {
+                            format!("Restored {restored} item(s), then failed: {error}")
+                        } else {
+                            error
+                        })));
+                        return;
+                    }
+                }
+            }
+            let _ = sender.send(TrashEvent::ActionDone(Ok(format!(
+                "Restored {restored} item(s) from Trash"
+            ))));
+        });
+    }
+
+    fn purge_trash_items(&mut self, ids: Vec<std::ffi::OsString>) {
+        if ids.is_empty() {
+            return;
+        }
+        let sender = self.trash_sender.clone();
+        thread::spawn(move || {
+            let result = trash_view::purge_entries(&ids)
+                .map(|count| format!("Permanently deleted {count} item(s) from Trash"));
+            let _ = sender.send(TrashEvent::ActionDone(result));
+        });
+    }
+
+    fn empty_trash(&mut self) {
+        let sender = self.trash_sender.clone();
+        thread::spawn(move || {
+            let result = trash_view::empty_trash().map(|count| {
+                if count == 0 {
+                    "Trash is already empty".to_owned()
+                } else {
+                    format!("Emptied Trash ({count} item(s) deleted)")
+                }
+            });
+            let _ = sender.send(TrashEvent::ActionDone(result));
+        });
+    }
+
+    fn open_custom_actions(&mut self) {
+        self.dialog = Some(Dialog::CustomActions {
+            draft: CustomAction::default(),
+            editing: None,
+            error: None,
+        });
+    }
+
+    fn invert_selection(&mut self) {
+        if self.current().remote_uri.is_some() {
+            return;
+        }
+        let tab = self.current_mut();
+        let next: BTreeSet<PathBuf> = tab
+            .visible
+            .iter()
+            .filter_map(|&index| tab.entries.get(index))
+            .filter(|entry| !tab.selected.contains(&entry.path))
+            .map(|entry| entry.path.clone())
+            .collect();
+        tab.selected = next;
+        tab.last_selected = None;
+    }
+
+    fn select_by_pattern(&mut self, pattern: &str) {
+        if self.current().remote_uri.is_some() {
+            return;
+        }
+        let trimmed = pattern.trim();
+        if trimmed.is_empty() {
+            self.status = Some(("Enter a valid glob pattern (for example *.rs)".into(), true));
+            return;
+        }
+        let glob = file_view::CompiledGlob::new(trimmed);
+        let tab = self.current_mut();
+        let mut matched = BTreeSet::new();
+        let mut last = None;
+        for (vis_idx, &entry_idx) in tab.visible.iter().enumerate() {
+            if let Some(entry) = tab.entries.get(entry_idx) {
+                let lower = entry.name().to_lowercase();
+                if glob.matches(&lower) {
+                    matched.insert(entry.path.clone());
+                    last = Some(vis_idx);
+                }
+            }
+        }
+        let count = matched.len();
+        tab.selected = matched;
+        tab.last_selected = last;
+        if let Some(idx) = last {
+            tab.scroll_to_selected = Some(idx);
+        }
+        self.status = Some((format!("Selected {count} matching item(s)"), false));
+    }
+
+    fn adjust_zoom(&mut self, delta: f32) {
+        let next = (self.config.clamped_zoom() + delta).clamp(0.6, 2.0);
+        let rounded = (next * 10.0).round() / 10.0;
+        if (rounded - self.config.zoom_level).abs() > f32::EPSILON {
+            self.config.zoom_level = rounded;
+            self.dirty_config = true;
+            self.status = Some((format!("Zoom {}%", (rounded * 100.0).round() as u32), false));
+        }
+    }
+
+    fn reset_zoom(&mut self) {
+        if (self.config.zoom_level - 1.0).abs() > f32::EPSILON {
+            self.config.zoom_level = 1.0;
+            self.dirty_config = true;
+            self.status = Some(("Zoom reset to 100%".into(), false));
+        }
+    }
+
+    fn jump_keyboard_selection(&mut self, target: usize, extend: bool) {
+        if self.current().remote_uri.is_some() {
+            return;
+        }
+        let len = self.current().visible.len();
+        if len == 0 {
+            return;
+        }
+        let target = target.min(len - 1);
+        let anchor = self.current().last_selected.unwrap_or(0).min(len - 1);
+        let tab = self.current_mut();
+        if extend {
+            let (start, end) = if anchor <= target {
+                (anchor, target)
+            } else {
+                (target, anchor)
+            };
+            tab.selected.clear();
+            for vis_idx in start..=end {
+                if let Some(entry) = tab
+                    .visible
+                    .get(vis_idx)
+                    .and_then(|&entry_idx| tab.entries.get(entry_idx))
+                {
+                    tab.selected.insert(entry.path.clone());
+                }
+            }
+        } else {
+            tab.selected.clear();
+            if let Some(entry) = tab
+                .visible
+                .get(target)
+                .and_then(|&entry_idx| tab.entries.get(entry_idx))
+            {
+                tab.selected.insert(entry.path.clone());
+            }
+            tab.last_selected = Some(target);
+        }
+        tab.scroll_to_selected = Some(target);
+        if self.preview_path.is_some()
+            && let Some(entry) = self
+                .current()
+                .visible
+                .get(target)
+                .and_then(|&entry_idx| self.current().entries.get(entry_idx))
+                .cloned()
+        {
+            self.open_preview(entry.path);
+        }
+    }
+
+    fn move_keyboard_selection(&mut self, delta: isize, extend: bool) {
+        if self.current().remote_uri.is_some() {
+            return;
+        }
+        let len = self.current().visible.len();
+        if len == 0 {
+            return;
+        }
+        let current = self.current().last_selected.or_else(|| {
+            self.current().visible.iter().position(|&entry_idx| {
+                self.current()
+                    .entries
+                    .get(entry_idx)
+                    .is_some_and(|e| self.current().selected.contains(&e.path))
+            })
+        });
+        let target = match current {
+            Some(idx) => (idx as isize + delta).clamp(0, (len - 1) as isize) as usize,
+            None => {
+                if delta >= 0 {
+                    0
+                } else {
+                    len - 1
+                }
+            }
+        };
+        if extend {
+            // Preserve anchor while advancing focus to target.
+            let anchor = current.unwrap_or(0);
+            self.current_mut().last_selected = Some(anchor);
+            self.jump_keyboard_selection(target, true);
+            self.current_mut().last_selected = Some(target);
+        } else {
+            self.jump_keyboard_selection(target, false);
+        }
+    }
+
+    fn handle_type_ahead(&mut self, text: &str) {
+        if self.current().remote_uri.is_some() || text.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        if self
+            .type_ahead_at
+            .is_some_and(|at| now.duration_since(at) > Duration::from_millis(900))
+        {
+            self.type_ahead.clear();
+        }
+        self.type_ahead.push_str(&text.to_lowercase());
+        self.type_ahead_at = Some(now);
+        let needle = self.type_ahead.clone();
+        let found = {
+            let tab = self.current();
+            tab.visible.iter().position(|&entry_idx| {
+                tab.entries
+                    .get(entry_idx)
+                    .is_some_and(|e| e.name().to_lowercase().starts_with(&needle))
+            })
+        };
+        if let Some(vis_idx) = found {
+            self.jump_keyboard_selection(vis_idx, false);
+        }
     }
 
     fn ask_trash(&mut self) {
@@ -7397,7 +7829,9 @@ impl Explorer {
                         folder: true,
                     });
                 }
-                if response.clicked() {
+                if response.middle_clicked() {
+                    action = Some(TabCommand::Close(index));
+                } else if response.clicked() {
                     action = Some(TabCommand::Activate(index));
                 }
                 response.context_menu(|ui| {
@@ -8039,7 +8473,9 @@ impl Explorer {
                                                         folder: true,
                                                     });
                                                 }
-                                                if response.clicked() {
+                                                if response.middle_clicked() {
+                                                    self.new_tab(crumb.path);
+                                                } else if response.clicked() {
                                                     self.navigate(crumb.path);
                                                 }
                                             }
@@ -8422,8 +8858,9 @@ impl Explorer {
     /// One canonical Places interaction regardless of the selected rice.
     /// Renderers only draw the row; navigation and window spawning live here.
     fn place_response(&mut self, ui: &mut egui::Ui, response: egui::Response, path: PathBuf) {
-        let new_tab_shortcut = response.has_focus()
-            && ui.input(|input| input.modifiers.shift && input.key_pressed(egui::Key::Enter));
+        let new_tab_shortcut = response.middle_clicked()
+            || (response.has_focus()
+                && ui.input(|input| input.modifiers.shift && input.key_pressed(egui::Key::Enter)));
         let open_here = response.clicked()
             || (response.has_focus()
                 && !new_tab_shortcut
@@ -8432,7 +8869,7 @@ impl Explorer {
                 }));
         response
             .on_hover_text(format!(
-                "{}\nRight-click for Places actions · Shift+Enter: new tab",
+                "{}\nRight-click for Places actions · Middle-click / Shift+Enter: new tab",
                 path.display()
             ))
             .context_menu(|ui| {
@@ -8459,6 +8896,31 @@ impl Explorer {
         } else if open_here {
             self.navigate(path);
         }
+    }
+
+    fn sidebar_trash_row(&mut self, ui: &mut egui::Ui) {
+        let response = ui
+            .add_sized(
+                [ui.available_width(), 24.0],
+                egui::Button::new(i18n::tr("Trash")),
+            )
+            .on_hover_text("Browse, restore, or empty desktop Trash");
+        if response.clicked() {
+            self.open_trash_browser();
+        }
+        response.context_menu(|ui| {
+            if ui.button(i18n::tr("Open Trash")).clicked() {
+                self.open_trash_browser();
+                ui.close();
+            }
+            if ui.button(i18n::tr("Empty Trash…")).clicked() {
+                self.open_trash_browser();
+                if let Some(Dialog::TrashBrowser { confirm_empty, .. }) = self.dialog.as_mut() {
+                    *confirm_empty = true;
+                }
+                ui.close();
+            }
+        });
     }
 
     fn sidebar(&mut self, ui: &mut egui::Ui) {
@@ -8572,6 +9034,7 @@ impl Explorer {
                                             self.place_response(ui, response, path);
                                         }
                                     }
+                                    self.sidebar_trash_row(ui);
                                     return;
                                 }
                                 if theme.shell_kind() == ShellKind::Classic {
@@ -8591,6 +9054,7 @@ impl Explorer {
                                         );
                                         self.place_response(ui, response, path);
                                     }
+                                    self.sidebar_trash_row(ui);
                                     ui.collapsing("Browse folders", |ui| self.folder_tree_root(ui));
                                     return;
                                 }
@@ -8612,6 +9076,7 @@ impl Explorer {
                                         );
                                         self.place_response(ui, response, path);
                                     }
+                                    self.sidebar_trash_row(ui);
                                     ui.collapsing("Folder tree", |ui| self.folder_tree_root(ui));
                                     return;
                                 }
@@ -8638,6 +9103,7 @@ impl Explorer {
                                         );
                                         self.place_response(ui, response, path);
                                     }
+                                    self.sidebar_trash_row(ui);
                                     ui.add_space(5.0);
                                     ui.collapsing("Browse folders", |ui| self.folder_tree_root(ui));
                                     return;
@@ -8662,6 +9128,7 @@ impl Explorer {
                                         );
                                         self.place_response(ui, response, path);
                                     }
+                                    self.sidebar_trash_row(ui);
                                     ui.collapsing("Folders", |ui| self.folder_tree_root(ui));
                                     return;
                                 }
@@ -8685,6 +9152,7 @@ impl Explorer {
                                         );
                                         self.place_response(ui, response, path);
                                     }
+                                    self.sidebar_trash_row(ui);
                                     if luna_link(ui, "Network Places", true, Icon::Computer) {
                                         self.discovery_open = true;
                                         if self.discovery_hosts.is_empty() {
@@ -8703,6 +9171,7 @@ impl Explorer {
                                         );
                                         self.place_response(ui, response, path);
                                     }
+                                    self.sidebar_trash_row(ui);
                                     // The folder tree stays available for directories that
                                     // are not one of the conventional user libraries.
                                     ui.add_space(4.0);
@@ -8718,6 +9187,7 @@ impl Explorer {
                                     );
                                     self.place_response(ui, response, path);
                                 }
+                                self.sidebar_trash_row(ui);
                                 ui.collapsing("Folder tree", |ui| self.folder_tree_root(ui));
                             }
                             SidebarSection::Favorites => {
@@ -9859,6 +10329,40 @@ impl Explorer {
                         }
                         if ui
                             .add_enabled(
+                                self.current().remote_uri.is_none(),
+                                egui::Button::new("Invert selection  Ctrl+I"),
+                            )
+                            .clicked()
+                        {
+                            self.invert_selection();
+                            ui.close();
+                        }
+                        if ui
+                            .add_enabled(
+                                self.current().remote_uri.is_none(),
+                                egui::Button::new("Select by pattern…  Ctrl+S"),
+                            )
+                            .clicked()
+                        {
+                            self.dialog = Some(Dialog::SelectPattern {
+                                pattern: "*".to_owned(),
+                            });
+                            ui.close();
+                        }
+                        ui.separator();
+                        if ui.button(i18n::tr("Open Trash…")).clicked() {
+                            self.open_trash_browser();
+                            ui.close();
+                        }
+                        if ui
+                            .button(i18n::tr("Configure Custom Actions…"))
+                            .clicked()
+                        {
+                            self.open_custom_actions();
+                            ui.close();
+                        }
+                        if ui
+                            .add_enabled(
                                 self.current().remote_uri.is_none()
                                     && self.current().visible.len() >= 2,
                                 egui::Button::new("Find duplicate candidates in view…"),
@@ -9902,6 +10406,47 @@ impl Explorer {
                         if ui.button("Toggle split view  F3").clicked() {
                             self.toggle_split_view();
                             ui.close();
+                        }
+                        ui.separator();
+                        ui.horizontal(|ui| {
+                            ui.label("View:");
+                            for (id, label) in [
+                                ("list", "List"),
+                                ("compact", "Compact"),
+                                ("grid", "Icons"),
+                            ] {
+                                if ui
+                                    .selectable_label(self.config.view == id, label)
+                                    .clicked()
+                                {
+                                    self.config.view = id.to_owned();
+                                    self.dirty_config = true;
+                                }
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label(format!(
+                                "Zoom ({}%):",
+                                (self.config.clamped_zoom() * 100.0).round() as u32
+                            ));
+                            if ui.small_button("-").clicked() {
+                                self.adjust_zoom(-0.1);
+                            }
+                            if ui.small_button("100%").clicked() {
+                                self.reset_zoom();
+                            }
+                            if ui.small_button("+").clicked() {
+                                self.adjust_zoom(0.1);
+                            }
+                        });
+                        if ui
+                            .checkbox(
+                                &mut self.config.single_click_open,
+                                i18n::tr("Single-click to open items"),
+                            )
+                            .changed()
+                        {
+                            self.dirty_config = true;
                         }
                         ui.separator();
                         if ui
@@ -10283,6 +10828,23 @@ impl Explorer {
                 });
                 ui.close();
             }
+            if !self.templates.is_empty() {
+                let templates = self.templates.clone();
+                ui.menu_button(i18n::tr("Create from template"), |ui| {
+                    for (name, template_path) in templates {
+                        if ui.button(&name).clicked() {
+                            self.dialog = Some(Dialog::Name {
+                                mode: NameMode::FromTemplate {
+                                    parent: parent.clone(),
+                                    template: template_path,
+                                },
+                                value: name,
+                            });
+                            ui.close();
+                        }
+                    }
+                });
+            }
             ui.separator();
             if ui.button("Paste  Ctrl+V").clicked() {
                 self.paste();
@@ -10301,6 +10863,31 @@ impl Explorer {
             if ui.button("Open terminal here").clicked() {
                 self.open_terminal_for(parent.clone());
                 ui.close();
+            }
+            let bg_actions: Vec<CustomAction> = self
+                .config
+                .custom_actions
+                .iter()
+                .filter(|action| action.matches_background())
+                .cloned()
+                .collect();
+            if !bg_actions.is_empty() {
+                ui.separator();
+                for custom in bg_actions {
+                    let button = ui.button(&custom.name);
+                    let response = if custom.description.is_empty() {
+                        button
+                    } else {
+                        button.on_hover_text(&custom.description)
+                    };
+                    if response.clicked() {
+                        self.status = Some(match custom.launch(&parent, &[]) {
+                            Ok(()) => (format!("Started {}", custom.name), false),
+                            Err(error) => (format!("Custom action failed: {error}"), true),
+                        });
+                        ui.close();
+                    }
+                }
             }
             if ui.button("Folder properties").clicked() {
                 self.open_properties(parent);
@@ -10813,22 +11400,32 @@ impl Explorer {
     }
 
     fn file_listing(&mut self, ui: &mut egui::Ui, tab_index: usize) {
+        let zoom = self.config.clamped_zoom();
         let grid = self.config.view == "grid";
+        let compact = self.config.view == "compact";
         let width = ui.available_width();
-        let tile = self.theme.metrics.tile_width;
+        let tile = (self.theme.metrics.tile_width * zoom).clamp(72.0, 260.0);
+        let compact_width = (220.0 * zoom).clamp(150.0, 400.0);
         let columns = if grid {
             ((width / (tile + 8.0)).floor() as usize).max(1)
+        } else if compact {
+            ((width / (compact_width + 8.0)).floor() as usize).max(1)
         } else {
             1
         };
+        if tab_index == self.active {
+            self.last_grid_columns = columns;
+        }
         let visible = self.tabs[tab_index].visible.len();
         let row_height = if grid {
-            98.0
+            (98.0 * zoom).clamp(64.0, 196.0)
+        } else if compact {
+            (self.theme.metrics.row_height * zoom).clamp(20.0, 56.0)
         } else {
-            self.theme.metrics.row_height
+            (self.theme.metrics.row_height * zoom).clamp(20.0, 64.0)
         };
         let rows = visible.div_ceil(columns);
-        if !grid {
+        if !grid && !compact {
             let change_sort = shell_renderer::sort_header(
                 ui,
                 &self.theme,
@@ -10851,6 +11448,7 @@ impl Explorer {
         }
         let tab_id = self.tabs[tab_index].id;
         let scan_generation = self.tabs[tab_index].generation;
+        let scroll_target = self.tabs[tab_index].scroll_to_selected.take();
         // Keep the immutable directory snapshot alive for the whole frame.
         // Borrow visible entries from it instead of cloning every name/path
         // every time rows are painted (particularly costly while scrolling).
@@ -10897,38 +11495,52 @@ impl Explorer {
         // Keep only visible geometry here; the active rectangle may begin on
         // a file row midway through this pass. Resolve hits AFTER all cells.
         let mut rendered_rows = Vec::new();
-        let output = egui::ScrollArea::vertical()
+        let mut scroll_area = egui::ScrollArea::vertical()
             .id_salt(("file_scroller", self.tabs[tab_index].id))
-            .auto_shrink([false, false])
-            .show_rows(ui, row_height, rows, |ui, range| {
-                for row in range {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        for col in 0..columns {
-                            let visible_index = row * columns + col;
-                            let entry = self.tabs[tab_index]
-                                .visible
-                                .get(visible_index)
-                                .and_then(|index| entries.get(*index));
-                            if let Some(entry) = entry {
-                                let rect = self.file_item(
-                                    ui,
-                                    entry,
-                                    visible_index,
-                                    tab_index,
-                                    FileCellLayout {
-                                        width: if grid { tile } else { width },
-                                        height: row_height,
-                                        grid,
-                                        row_index: visible_index,
-                                    },
-                                );
-                                rendered_rows.push((rect, visible_index));
-                            }
+            .auto_shrink([false, false]);
+        if let Some(target_idx) = scroll_target {
+            let target_row = target_idx / columns;
+            let row_stride = row_height + ui.spacing().item_spacing.y;
+            scroll_area = scroll_area.vertical_scroll_offset(
+                (target_row as f32 * row_stride - row_stride * 2.0).max(0.0),
+            );
+        }
+        let cell_width = if grid {
+            tile
+        } else if compact {
+            compact_width
+        } else {
+            width
+        };
+        let output = scroll_area.show_rows(ui, row_height, rows, |ui, range| {
+            for row in range {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    for col in 0..columns {
+                        let visible_index = row * columns + col;
+                        let entry = self.tabs[tab_index]
+                            .visible
+                            .get(visible_index)
+                            .and_then(|index| entries.get(*index));
+                        if let Some(entry) = entry {
+                            let rect = self.file_item(
+                                ui,
+                                entry,
+                                visible_index,
+                                tab_index,
+                                FileCellLayout {
+                                    width: cell_width,
+                                    height: row_height,
+                                    grid,
+                                    row_index: visible_index,
+                                },
+                            );
+                            rendered_rows.push((rect, visible_index));
                         }
-                    });
-                }
-            });
+                    }
+                });
+            }
+        });
         if let Some(drag) = self
             .marquee
             .as_mut()
@@ -11026,13 +11638,23 @@ impl Explorer {
         }
         let double = response.double_clicked();
         let clicked = response.clicked();
-        if (clicked || double || response.secondary_clicked()) && self.active != tab_index {
+        let middle = response.middle_clicked();
+        if (clicked || double || middle || response.secondary_clicked()) && self.active != tab_index
+        {
             self.tab_command(TabCommand::Activate(tab_index));
         }
-        if clicked || double {
+        if middle && entry.is_dir {
+            self.new_tab(entry.path.clone());
+        } else if clicked || double {
             let modifiers = ui.input(|input| input.modifiers);
             self.select_entry(entry, index, modifiers);
-            if double {
+            if double
+                || (self.config.single_click_open
+                    && clicked
+                    && !modifiers.command
+                    && !modifiers.shift
+                    && !modifiers.alt)
+            {
                 self.activate(entry);
             }
         }
@@ -11057,11 +11679,59 @@ impl Explorer {
                 self.open_preview(entry.path.clone());
                 ui.close();
             }
-            if ui.button("Open in new tab").clicked() {
-                if entry.is_dir {
-                    self.new_tab(entry.path.clone());
+            if entry.is_symlink && ui.button(i18n::tr("Open link target")).clicked() {
+                match fs::read_link(&entry.path) {
+                    Ok(raw_target) => {
+                        let resolved = if raw_target.is_absolute() {
+                            raw_target
+                        } else {
+                            entry
+                                .path
+                                .parent()
+                                .map(|parent| parent.join(&raw_target))
+                                .unwrap_or(raw_target)
+                        };
+                        self.navigate(resolved);
+                    }
+                    Err(error) => {
+                        self.status = Some((format!("Cannot read symlink target: {error}"), true));
+                    }
                 }
                 ui.close();
+            }
+            if entry.is_dir {
+                if ui.button("Open in new tab").clicked() {
+                    self.new_tab(entry.path.clone());
+                    ui.close();
+                }
+                if ui.button("Open in new window").clicked() {
+                    self.spawn_window_for(entry.path.clone());
+                    ui.close();
+                }
+                let bookmarked = self.config.bookmarks.contains(&entry.path);
+                if ui
+                    .button(if bookmarked {
+                        "Remove bookmark"
+                    } else {
+                        "Add to Bookmarks"
+                    })
+                    .clicked()
+                {
+                    if let Some(pos) = self
+                        .config
+                        .bookmarks
+                        .iter()
+                        .position(|path| path == &entry.path)
+                    {
+                        self.config.bookmarks.remove(pos);
+                        self.status = Some(("Bookmark removed".into(), false));
+                    } else {
+                        self.config.bookmarks.push(entry.path.clone());
+                        self.status = Some(("Folder bookmarked".into(), false));
+                    }
+                    self.dirty_config = true;
+                    ui.close();
+                }
             }
             ui.separator();
             if ui.button("Copy").clicked() {
@@ -11118,6 +11788,13 @@ impl Explorer {
                 }
                 ui.close();
             }
+            if self.current().remote_uri.is_none() && ui.button("Compress…").clicked() {
+                if !self.current().selected.contains(&entry.path) {
+                    self.select_entry(entry, index, Modifiers::default());
+                }
+                self.open_archive_create();
+                ui.close();
+            }
             if entry.is_dir && ui.button("Open terminal here").clicked() {
                 // Use the clicked folder, not the directory currently displayed
                 // or another selected entry. No shell string interpolation.
@@ -11132,6 +11809,51 @@ impl Explorer {
                     destination: self.current().path.clone(),
                 });
                 ui.close();
+            }
+            if self.current().remote_uri.is_none() && !self.config.custom_actions.is_empty() {
+                let targets: Vec<(PathBuf, bool)> = if self.current().selected.contains(&entry.path)
+                {
+                    self.current()
+                        .entries
+                        .iter()
+                        .filter(|item| self.current().selected.contains(&item.path))
+                        .map(|item| (item.path.clone(), item.is_dir))
+                        .collect()
+                } else {
+                    vec![(entry.path.clone(), entry.is_dir)]
+                };
+                let borrowed: Vec<(&Path, bool)> = targets
+                    .iter()
+                    .map(|(path, is_dir)| (path.as_path(), *is_dir))
+                    .collect();
+                let matching: Vec<CustomAction> = self
+                    .config
+                    .custom_actions
+                    .iter()
+                    .filter(|action| action.matches_selection(&borrowed))
+                    .cloned()
+                    .collect();
+                if !matching.is_empty() {
+                    ui.separator();
+                    let target_paths: Vec<PathBuf> =
+                        targets.into_iter().map(|(path, _)| path).collect();
+                    let cwd = self.current().path.clone();
+                    for custom in matching {
+                        let button = ui.button(&custom.name);
+                        let response = if custom.description.is_empty() {
+                            button
+                        } else {
+                            button.on_hover_text(&custom.description)
+                        };
+                        if response.clicked() {
+                            self.status = Some(match custom.launch(&cwd, &target_paths) {
+                                Ok(()) => (format!("Started {}", custom.name), false),
+                                Err(error) => (format!("Custom action failed: {error}"), true),
+                            });
+                            ui.close();
+                        }
+                    }
+                }
             }
             if ui.button("Move to Trash").clicked() {
                 if !self.current().selected.contains(&entry.path) {
@@ -11244,11 +11966,39 @@ impl Explorer {
                 }
                 ui.horizontal(|ui| {
                     let tab = self.current();
-                    ui.label(format!(
-                        "{} items  •  {} selected",
-                        tab.visible.len(),
-                        tab.selected.len()
-                    ));
+                    let selected_bytes: u64 = if tab.selected.is_empty() {
+                        0
+                    } else {
+                        tab.entries
+                            .iter()
+                            .filter(|entry| !entry.is_dir && tab.selected.contains(&entry.path))
+                            .map(|entry| entry.size)
+                            .sum()
+                    };
+                    let mut summary = if tab.selected.is_empty() {
+                        format!("{} items", tab.visible.len())
+                    } else if selected_bytes > 0 {
+                        format!(
+                            "{} items  •  {} selected ({})",
+                            tab.visible.len(),
+                            tab.selected.len(),
+                            filesystem::human_size(selected_bytes)
+                        )
+                    } else {
+                        format!(
+                            "{} items  •  {} selected",
+                            tab.visible.len(),
+                            tab.selected.len()
+                        )
+                    };
+                    if let Some(free) = tab.free_space {
+                        summary.push_str(&format!(
+                            "  •  {}: {}",
+                            i18n::tr("Free space"),
+                            filesystem::human_size(free)
+                        ));
+                    }
+                    ui.label(summary);
                     if tab.loading || self.busy {
                         ui.add(egui::Spinner::new());
                         if let Some(progress) = &self.progress {
@@ -11491,9 +12241,18 @@ impl Explorer {
         let mut refresh_paste_preview = None;
         let mut requested_analysis = None;
         let mut open_with_launch = None;
+        let mut open_with_set_default: Option<(String, String)> = None;
         let mut open_with_portal = None;
+        let mut select_pattern_apply: Option<String> = None;
+        let mut trash_reload = false;
+        let mut trash_restore: Option<Vec<std::ffi::OsString>> = None;
+        let mut trash_purge: Option<Vec<std::ffi::OsString>> = None;
+        let mut trash_empty = false;
+        let mut custom_action_save: Option<(Option<usize>, CustomAction)> = None;
+        let mut custom_action_delete: Option<usize> = None;
         let mut theme_editor_outcome = None;
         let analysis_busy = self.analysis_worker_running;
+        let existing_custom_actions = self.config.custom_actions.clone();
         if let Some(dialog) = self.dialog.as_mut() {
             match dialog {
                 Dialog::ThemeEditor(editor) => {
@@ -11514,7 +12273,7 @@ impl Explorer {
                         context,
                         i18n::tr("Open With"),
                         true,
-                        Some(450.0),
+                        Some(500.0),
                         |ui| {
                             ui.label(i18n::template(
                                 "Choose an installed app for {path}",
@@ -11530,20 +12289,39 @@ impl Explorer {
                                 Some(Err(error)) => {
                                     ui.colored_label(Color32::RED, error.as_str());
                                 }
-                                Some(Ok(handlers)) => {
+                                Some(Ok((mime, handlers))) => {
+                                    ui.small(format!("MIME: {mime}"));
                                     egui::ScrollArea::vertical()
                                         .max_height(260.0)
                                         .show(ui, |ui| {
                                             for desktop_id in handlers.iter() {
-                                                if ui
-                                                    .button(desktop_id.trim_end_matches(".desktop"))
-                                                    .on_hover_text(desktop_id)
-                                                    .clicked()
-                                                {
-                                                    open_with_launch =
-                                                        Some((desktop_id.clone(), path.clone()));
-                                                    dismiss = true;
-                                                }
+                                                ui.horizontal(|ui| {
+                                                    if ui
+                                                        .button(
+                                                            desktop_id.trim_end_matches(".desktop"),
+                                                        )
+                                                        .on_hover_text(desktop_id)
+                                                        .clicked()
+                                                    {
+                                                        open_with_launch = Some((
+                                                            desktop_id.clone(),
+                                                            path.clone(),
+                                                        ));
+                                                        dismiss = true;
+                                                    }
+                                                    if ui
+                                                        .small_button(i18n::tr("Set as default"))
+                                                        .on_hover_text(format!(
+                                                            "Set {desktop_id} as default for {mime}"
+                                                        ))
+                                                        .clicked()
+                                                    {
+                                                        open_with_set_default = Some((
+                                                            mime.clone(),
+                                                            desktop_id.clone(),
+                                                        ));
+                                                    }
+                                                });
                                             }
                                         });
                                 }
@@ -11558,6 +12336,252 @@ impl Explorer {
                             if ui.button(i18n::tr("Cancel")).clicked() {
                                 dismiss = true;
                             }
+                        },
+                    );
+                }
+                Dialog::SelectPattern { pattern } => {
+                    shell_components::show_dialog(
+                        context,
+                        i18n::tr("Select by pattern"),
+                        false,
+                        Some(380.0),
+                        |ui| {
+                            ui.label(i18n::tr("Glob pattern (e.g. *.rs, photo_?.png):"));
+                            let response = ui.add_sized(
+                                [ui.available_width().min(340.0), 28.0],
+                                egui::TextEdit::singleline(pattern),
+                            );
+                            let enter = response.lost_focus()
+                                && ui.input(|input| input.key_pressed(Key::Enter));
+                            ui.horizontal(|ui| {
+                                if ui.button(i18n::tr("Cancel")).clicked() {
+                                    dismiss = true;
+                                }
+                                if ui.button(i18n::tr("Select")).clicked() || enter {
+                                    select_pattern_apply = Some(pattern.clone());
+                                    dismiss = true;
+                                }
+                            });
+                        },
+                    );
+                }
+                Dialog::TrashBrowser {
+                    loading,
+                    entries,
+                    selected,
+                    confirm_empty,
+                } => {
+                    shell_components::show_dialog(
+                        context,
+                        i18n::tr("Trash"),
+                        true,
+                        Some(660.0),
+                        |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                if ui.button(i18n::tr("Refresh")).clicked() {
+                                    trash_reload = true;
+                                }
+                                if ui
+                                    .add_enabled(
+                                        !selected.is_empty(),
+                                        egui::Button::new(i18n::tr("Restore selected")),
+                                    )
+                                    .clicked()
+                                {
+                                    trash_restore = Some(selected.iter().cloned().collect());
+                                }
+                                if ui
+                                    .add_enabled(
+                                        !selected.is_empty(),
+                                        egui::Button::new(i18n::tr("Delete permanently")),
+                                    )
+                                    .clicked()
+                                {
+                                    trash_purge = Some(selected.iter().cloned().collect());
+                                }
+                                let has_items = entries.as_ref().is_ok_and(|list| !list.is_empty());
+                                if !*confirm_empty {
+                                    if ui
+                                        .add_enabled(
+                                            has_items,
+                                            egui::Button::new(i18n::tr("Empty Trash…")),
+                                        )
+                                        .clicked()
+                                    {
+                                        *confirm_empty = true;
+                                    }
+                                } else {
+                                    ui.colored_label(
+                                        Color32::from_rgb(176, 46, 43),
+                                        i18n::tr("Permanently delete everything in Trash?"),
+                                    );
+                                    if ui.button(i18n::tr("Confirm empty")).clicked() {
+                                        trash_empty = true;
+                                        *confirm_empty = false;
+                                    }
+                                    if ui.button(i18n::tr("Cancel")).clicked() {
+                                        *confirm_empty = false;
+                                    }
+                                }
+                            });
+                            ui.separator();
+                            if *loading {
+                                ui.horizontal(|ui| {
+                                    ui.spinner();
+                                    ui.label(i18n::tr("Reading Trash…"));
+                                });
+                            } else {
+                                match entries {
+                                    Err(error) => {
+                                        ui.colored_label(Color32::RED, error.as_str());
+                                    }
+                                    Ok(list) if list.is_empty() => {
+                                        ui.label(i18n::tr("Trash is empty."));
+                                    }
+                                    Ok(list) => {
+                                        egui::ScrollArea::vertical().max_height(320.0).show(
+                                            ui,
+                                            |ui| {
+                                                for item in list.iter() {
+                                                    let mut checked = selected.contains(&item.id);
+                                                    ui.horizontal(|ui| {
+                                                        if ui
+                                                            .checkbox(&mut checked, &item.name)
+                                                            .changed()
+                                                        {
+                                                            if checked {
+                                                                selected.insert(item.id.clone());
+                                                            } else {
+                                                                selected.remove(&item.id);
+                                                            }
+                                                        }
+                                                        ui.small(shorten(
+                                                            &item
+                                                                .original_path
+                                                                .display()
+                                                                .to_string(),
+                                                            48,
+                                                        ))
+                                                        .on_hover_text(
+                                                            item.original_path
+                                                                .display()
+                                                                .to_string(),
+                                                        );
+                                                        ui.small(trash_view::format_deleted_time(
+                                                            item.time_deleted,
+                                                        ));
+                                                    });
+                                                }
+                                            },
+                                        );
+                                    }
+                                }
+                            }
+                            ui.separator();
+                            if ui.button(i18n::tr("Close")).clicked() {
+                                dismiss = true;
+                            }
+                        },
+                    );
+                }
+                Dialog::CustomActions {
+                    draft,
+                    editing,
+                    error,
+                } => {
+                    shell_components::show_dialog(
+                        context,
+                        i18n::tr("Configure Custom Actions"),
+                        true,
+                        Some(620.0),
+                        |ui| {
+                            ui.small(
+                                "Placeholders: %f first path, %F all paths, %n first name, %N all names, %d folder. Executed directly without a shell.",
+                            );
+                            ui.separator();
+                            if !existing_custom_actions.is_empty() {
+                                egui::ScrollArea::vertical()
+                                    .max_height(150.0)
+                                    .show(ui, |ui| {
+                                        for (idx, item) in
+                                            existing_custom_actions.iter().enumerate()
+                                        {
+                                            ui.horizontal(|ui| {
+                                                ui.strong(&item.name);
+                                                ui.small(shorten(&item.command, 42));
+                                                if ui.small_button(i18n::tr("Edit")).clicked() {
+                                                    *draft = item.clone();
+                                                    *editing = Some(idx);
+                                                    *error = None;
+                                                }
+                                                if ui.small_button(i18n::tr("Remove")).clicked() {
+                                                    custom_action_delete = Some(idx);
+                                                    if *editing == Some(idx) {
+                                                        *editing = None;
+                                                        *draft = CustomAction::default();
+                                                    }
+                                                }
+                                            });
+                                        }
+                                    });
+                                ui.separator();
+                            }
+                            ui.horizontal(|ui| {
+                                ui.label(i18n::tr("Name:"));
+                                ui.text_edit_singleline(&mut draft.name);
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label(i18n::tr("Command:"));
+                                ui.text_edit_singleline(&mut draft.command);
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label(i18n::tr("Description:"));
+                                ui.text_edit_singleline(&mut draft.description);
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label(i18n::tr("File pattern:"));
+                                ui.text_edit_singleline(&mut draft.pattern);
+                            });
+                            ui.horizontal_wrapped(|ui| {
+                                ui.checkbox(&mut draft.on_files, i18n::tr("Files"));
+                                ui.checkbox(&mut draft.on_directories, i18n::tr("Folders"));
+                                ui.checkbox(
+                                    &mut draft.on_background,
+                                    i18n::tr("Folder background"),
+                                );
+                            });
+                            if let Some(message) = error.as_deref() {
+                                ui.colored_label(Color32::RED, message);
+                            }
+                            ui.horizontal(|ui| {
+                                let label = if editing.is_some() {
+                                    i18n::tr("Update action")
+                                } else {
+                                    i18n::tr("Add action")
+                                };
+                                if ui.button(label).clicked() {
+                                    if draft.is_valid() {
+                                        custom_action_save = Some((*editing, draft.clone()));
+                                        *draft = CustomAction::default();
+                                        *editing = None;
+                                        *error = None;
+                                    } else {
+                                        *error = Some(
+                                            "Enter a name and a valid command with balanced quotes."
+                                                .to_owned(),
+                                        );
+                                    }
+                                }
+                                if editing.is_some() && ui.button(i18n::tr("Cancel edit")).clicked()
+                                {
+                                    *draft = CustomAction::default();
+                                    *editing = None;
+                                    *error = None;
+                                }
+                                if ui.button(i18n::tr("Close")).clicked() {
+                                    dismiss = true;
+                                }
+                            });
                         },
                     );
                 }
@@ -11838,6 +12862,7 @@ impl Explorer {
                         NameMode::Folder(_) => i18n::tr("New folder"),
                         NameMode::File(_) => i18n::tr("New empty file"),
                         NameMode::Rename(_) => i18n::tr("Rename item"),
+                        NameMode::FromTemplate { .. } => i18n::tr("Create from template"),
                     };
                     shell_components::show_dialog(context, title, false, None, |ui| {
                         ui.label(i18n::tr("Name"));
@@ -11880,6 +12905,8 @@ impl Explorer {
                     numbering,
                     number_start,
                     number_width,
+                    case,
+                    preserve_extension,
                 } => {
                     shell_components::show_dialog(
                         context,
@@ -11926,6 +12953,21 @@ impl Explorer {
                                     ui.add(egui::DragValue::new(number_width).range(1..=8));
                                 }
                             });
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(i18n::tr("Case:"));
+                                for (value, label) in [
+                                    (filesystem::RenameCase::Unchanged, i18n::tr("Unchanged")),
+                                    (filesystem::RenameCase::Lowercase, "lowercase"),
+                                    (filesystem::RenameCase::Uppercase, "UPPERCASE"),
+                                    (filesystem::RenameCase::TitleCase, "Title Case"),
+                                ] {
+                                    ui.selectable_value(case, value, label);
+                                }
+                                ui.checkbox(
+                                    preserve_extension,
+                                    i18n::tr("Preserve file extension"),
+                                );
+                            });
                             let options = filesystem::BatchRenameOptions {
                                 prefix,
                                 suffix,
@@ -11935,6 +12977,8 @@ impl Explorer {
                                 numbering: *numbering,
                                 number_start: *number_start,
                                 number_width: *number_width,
+                                case: *case,
+                                preserve_extension: *preserve_extension,
                             };
                             match filesystem::plan_batch_rename_with_options(paths, &options) {
                                 Ok(changes) => {
@@ -12129,6 +13173,32 @@ impl Explorer {
                                         if snapshot.is_symlink {
                                             ui.label("Symlink permissions cannot be changed here.");
                                         }
+                                        if !snapshot.is_symlink && !snapshot.is_dir {
+                                            use std::os::unix::fs::PermissionsExt;
+                                            let raw_mode =
+                                                snapshot.metadata.permissions().mode() & 0o777;
+                                            let mut executable = (raw_mode & 0o111) != 0;
+                                            if ui
+                                                .checkbox(
+                                                    &mut executable,
+                                                    i18n::tr("Allow this file to run as a program"),
+                                                )
+                                                .changed()
+                                            {
+                                                let updated = if executable {
+                                                    raw_mode | 0o111
+                                                } else {
+                                                    raw_mode & !0o111
+                                                };
+                                                *mode = format!("{updated:03o}");
+                                                action = Some(Action::SetMode {
+                                                    path: path.clone(),
+                                                    mode: updated,
+                                                    expected: snapshot.metadata.clone(),
+                                                });
+                                                dismiss = true;
+                                            }
+                                        }
                                         ui.horizontal(|ui| {
                                             ui.label("Mode (octal):");
                                             ui.add_sized([100.0, 25.0], egui::TextEdit::singleline(mode));
@@ -12296,6 +13366,55 @@ impl Explorer {
                 Err(error) => (format!("Cannot launch {desktop_id}: {error}"), true),
             });
         }
+        if let Some((mime, desktop_id)) = open_with_set_default {
+            self.status = Some(match open_with::set_default(&mime, &desktop_id) {
+                Ok(()) => (format!("Set {desktop_id} as default for {mime}"), false),
+                Err(error) => (error, true),
+            });
+        }
+        if let Some(pattern) = select_pattern_apply {
+            self.select_by_pattern(&pattern);
+        }
+        if trash_reload {
+            self.reload_trash_browser();
+        }
+        if let Some(ids) = trash_restore {
+            self.restore_trash_items(ids);
+        }
+        if let Some(ids) = trash_purge {
+            self.purge_trash_items(ids);
+        }
+        if trash_empty {
+            self.empty_trash();
+        }
+        if let Some((editing, custom)) = custom_action_save {
+            if let Some(idx) = editing {
+                if let Some(slot) = self.config.custom_actions.get_mut(idx) {
+                    *slot = custom;
+                    self.dirty_config = true;
+                    self.status = Some(("Custom action updated".into(), false));
+                }
+            } else if self.config.custom_actions.len() < custom_actions::MAX_CUSTOM_ACTIONS {
+                self.config.custom_actions.push(custom);
+                self.dirty_config = true;
+                self.status = Some(("Custom action added".into(), false));
+            } else {
+                self.status = Some((
+                    format!(
+                        "At most {} custom actions are supported",
+                        custom_actions::MAX_CUSTOM_ACTIONS
+                    ),
+                    true,
+                ));
+            }
+        }
+        if let Some(idx) = custom_action_delete
+            && idx < self.config.custom_actions.len()
+        {
+            self.config.custom_actions.remove(idx);
+            self.dirty_config = true;
+            self.status = Some(("Custom action removed".into(), false));
+        }
         if let Some(path) = open_with_portal {
             let sender = self.portal_sender.clone();
             let context = context.clone();
@@ -12435,9 +13554,35 @@ impl eframe::App for Explorer {
                     volumes: filesystem::mounted_volumes(),
                     device_volumes: crate::udisks2::volumes(),
                     places: config::sidebar_places(),
+                    templates: config::list_templates(),
                 });
             });
             self.last_refresh_check = Instant::now();
+        }
+        // Live Linux inotify auto-refresh for the active local directory.
+        let active_local =
+            (self.current().remote_uri.is_none()).then(|| self.current().path.clone());
+        match active_local {
+            Some(path) => {
+                if self
+                    .dir_watcher
+                    .as_ref()
+                    .is_none_or(|watcher| watcher.path() != path.as_path())
+                {
+                    self.dir_watcher = dir_watch::DirWatcher::start(&path, &context);
+                }
+                if self
+                    .dir_watcher
+                    .as_ref()
+                    .is_some_and(dir_watch::DirWatcher::take_changed)
+                    && !self.current().loading
+                {
+                    self.scan(self.active);
+                }
+            }
+            None => {
+                self.dir_watcher = None;
+            }
         }
         // Desktop shortcuts must not mutate the directory or switch tabs
         // behind a network login, mount confirmation, discovery or recovery
@@ -12452,6 +13597,29 @@ impl eframe::App for Explorer {
             && !self.recovery_open
         {
             self.keyboard(&context);
+            let (mouse_back, mouse_forward, wheel_zoom) = context.input(|input| {
+                let back = input.pointer.button_clicked(egui::PointerButton::Extra1);
+                let forward = input.pointer.button_clicked(egui::PointerButton::Extra2);
+                let zoom = if input.modifiers.command && input.smooth_scroll_delta.y.abs() > 0.0 {
+                    if input.smooth_scroll_delta.y > 0.0 {
+                        0.1_f32
+                    } else {
+                        -0.1_f32
+                    }
+                } else {
+                    0.0
+                };
+                (back, forward, zoom)
+            });
+            if mouse_back {
+                self.navigation_command(NavigationCommand::Back);
+            }
+            if mouse_forward {
+                self.navigation_command(NavigationCommand::Forward);
+            }
+            if wheel_zoom.abs() > f32::EPSILON {
+                self.adjust_zoom(wheel_zoom);
+            }
         }
         // Start registration before tabs, breadcrumbs and the sidebar paint.
         // Clearing here used to discard all those targets before hit testing.

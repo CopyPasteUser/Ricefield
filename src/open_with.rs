@@ -66,7 +66,10 @@ fn parse_handlers(text: &str) -> Vec<String> {
     apps
 }
 
-pub fn applications(path: &Path, cancelled: &AtomicBool) -> Result<Vec<String>, String> {
+pub fn applications_with_mime(
+    path: &Path,
+    cancelled: &AtomicBool,
+) -> Result<(String, Vec<String>), String> {
     if !path.is_absolute() {
         return Err("Open With requires a local absolute file path".into());
     }
@@ -82,10 +85,12 @@ pub fn applications(path: &Path, cancelled: &AtomicBool) -> Result<Vec<String>, 
         "File MIME type",
     )?;
     let output = std::str::from_utf8(&output).map_err(|error| error.to_string())?;
-    let mime = parse_mime(output).ok_or("Desktop could not determine this file's MIME type")?;
+    let mime = parse_mime(output)
+        .ok_or("Desktop could not determine this file's MIME type")?
+        .to_owned();
 
     let mut query = Command::new("gio");
-    query.args(["mime", mime]).env("LC_ALL", "C");
+    query.args(["mime", &mime]).env("LC_ALL", "C");
     let output = volume::capture_gio(
         query,
         32 * 1024,
@@ -98,7 +103,32 @@ pub fn applications(path: &Path, cancelled: &AtomicBool) -> Result<Vec<String>, 
     if apps.is_empty() {
         return Err(format!("No registered desktop application for {mime}"));
     }
-    Ok(apps)
+    Ok((mime, apps))
+}
+
+#[allow(dead_code)]
+pub fn applications(path: &Path, cancelled: &AtomicBool) -> Result<Vec<String>, String> {
+    applications_with_mime(path, cancelled).map(|(_, apps)| apps)
+}
+
+pub fn set_default(mime: &str, desktop_id: &str) -> Result<(), String> {
+    if parse_mime(&format!("standard::content-type: {mime}")).is_none()
+        || !valid_desktop_id(desktop_id)
+    {
+        return Err("Invalid MIME type or desktop application ID".into());
+    }
+    let status = Command::new("gio")
+        .args(["mime", mime, desktop_id])
+        .env("LC_ALL", "C")
+        .status()
+        .map_err(|error| format!("Cannot run gio mime: {error}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "gio mime refused setting {desktop_id} as default for {mime}"
+        ))
+    }
 }
 
 pub fn launch(desktop_id: &str, path: &Path) -> io::Result<()> {

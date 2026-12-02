@@ -120,7 +120,7 @@ impl TransferUndo {
 }
 
 #[cfg(target_os = "linux")]
-fn trash_data_path(item: &trash::TrashItem) -> Option<PathBuf> {
+pub(crate) fn trash_data_path(item: &trash::TrashItem) -> Option<PathBuf> {
     let info = Path::new(&item.id);
     let parent = info.parent()?;
     if !info.is_absolute()
@@ -1271,6 +1271,51 @@ fn create_named_user_acl_guarded(
 
 pub const MAX_BATCH_RENAME: usize = 256;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RenameCase {
+    #[default]
+    Unchanged,
+    Lowercase,
+    Uppercase,
+    TitleCase,
+}
+
+impl RenameCase {
+    fn apply(self, text: &str) -> String {
+        match self {
+            Self::Unchanged => text.to_owned(),
+            Self::Lowercase => text.to_lowercase(),
+            Self::Uppercase => text.to_uppercase(),
+            Self::TitleCase => {
+                let mut out = String::with_capacity(text.len());
+                let mut new_word = true;
+                for ch in text.chars() {
+                    if ch.is_alphanumeric() {
+                        if new_word {
+                            out.extend(ch.to_uppercase());
+                            new_word = false;
+                        } else {
+                            out.extend(ch.to_lowercase());
+                        }
+                    } else {
+                        out.push(ch);
+                        new_word = true;
+                    }
+                }
+                out
+            }
+        }
+    }
+}
+
+fn split_stem_and_ext(name: &str) -> (&str, &str) {
+    // Keep leading dot on dotfiles (e.g. ".bashrc") as part of the stem.
+    match name.rfind('.') {
+        Some(dot) if dot > 0 && dot + 1 < name.len() => (&name[..dot], &name[dot..]),
+        _ => (name, ""),
+    }
+}
+
 pub struct BatchRenameOptions<'a> {
     pub prefix: &'a str,
     pub suffix: &'a str,
@@ -1280,6 +1325,25 @@ pub struct BatchRenameOptions<'a> {
     pub numbering: bool,
     pub number_start: u32,
     pub number_width: usize,
+    pub case: RenameCase,
+    pub preserve_extension: bool,
+}
+
+impl Default for BatchRenameOptions<'_> {
+    fn default() -> Self {
+        Self {
+            prefix: "",
+            suffix: "",
+            find: "",
+            replace: "",
+            regex: false,
+            numbering: false,
+            number_start: 1,
+            number_width: 3,
+            case: RenameCase::Unchanged,
+            preserve_extension: false,
+        }
+    }
 }
 
 fn valid_os_name(name: &OsStr) -> bool {
@@ -1309,12 +1373,7 @@ pub fn plan_batch_rename(
         &BatchRenameOptions {
             prefix,
             suffix,
-            find: "",
-            replace: "",
-            regex: false,
-            numbering: false,
-            number_start: 1,
-            number_width: 3,
+            ..BatchRenameOptions::default()
         },
     )
 }
@@ -1333,10 +1392,11 @@ pub fn plan_batch_rename_with_options(
         && options.suffix.is_empty()
         && options.find.is_empty()
         && !options.numbering
+        && options.case == RenameCase::Unchanged
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Enter a prefix, suffix, search text or enable numbering",
+            "Enter a prefix, suffix, search text, case change or enable numbering",
         ));
     }
     if !options.prefix.is_empty() && !valid_name(options.prefix)
@@ -1381,22 +1441,36 @@ pub fn plan_batch_rename_with_options(
     };
     let mut destinations = BTreeSet::new();
     let mut changes = Vec::with_capacity(paths.len());
+    let needs_utf8 = !options.find.is_empty()
+        || options.case != RenameCase::Unchanged
+        || options.preserve_extension;
     for (index, path) in paths.iter().enumerate() {
         let original = path.file_name().ok_or_else(invalid_name)?;
-        let replacement = if options.find.is_empty() {
-            None
-        } else {
+        let (body, preserved_ext) = if needs_utf8 {
             let utf8 = original.to_str().ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "Search/replace requires UTF-8 filenames; prefix/suffix and numbering preserve arbitrary filename bytes",
+                    "Search/replace, case conversion and extension preservation require UTF-8 filenames",
                 )
             })?;
-            Some(if let Some(pattern) = &pattern {
-                pattern.replace_all(utf8, options.replace).into_owned()
+            let (stem, ext) = if options.preserve_extension {
+                split_stem_and_ext(utf8)
             } else {
-                utf8.replace(options.find, options.replace)
-            })
+                (utf8, "")
+            };
+            let mut transformed = if options.find.is_empty() {
+                stem.to_owned()
+            } else if let Some(pattern) = &pattern {
+                pattern.replace_all(stem, options.replace).into_owned()
+            } else {
+                stem.replace(options.find, options.replace)
+            };
+            if options.case != RenameCase::Unchanged {
+                transformed = options.case.apply(&transformed);
+            }
+            (Some(transformed), ext)
+        } else {
+            (None, "")
         };
         let mut name = OsString::from(options.prefix);
         if options.numbering {
@@ -1406,12 +1480,15 @@ pub fn plan_batch_rename_with_options(
                 width = options.number_width
             ));
         }
-        if let Some(replaced) = replacement {
-            name.push(replaced);
+        if let Some(transformed) = body {
+            name.push(transformed);
         } else {
             name.push(original);
         }
         name.push(options.suffix);
+        if !preserved_ext.is_empty() {
+            name.push(preserved_ext);
+        }
         if !valid_os_name(&name)
             || name == original
             || !destinations.insert(path.with_file_name(&name))
@@ -4545,6 +4622,37 @@ pub fn human_size(bytes: u64) -> String {
         }
     }
     format!("{value:.1} {unit}")
+}
+
+/// Query available non-privileged free bytes on the filesystem containing `path`.
+/// Always call from a background worker, never on the egui render thread.
+pub fn free_space(path: &Path) -> Option<u64> {
+    #[cfg(unix)]
+    {
+        use std::{ffi::CString, os::unix::ffi::OsStrExt};
+        let c_path = CString::new(path.as_os_str().as_bytes()).ok()?;
+        let mut stats = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+        // SAFETY: c_path is NUL-terminated and stats points to valid writable storage.
+        let rc = unsafe { libc::statvfs(c_path.as_ptr(), stats.as_mut_ptr()) };
+        if rc != 0 {
+            return None;
+        }
+        // SAFETY: statvfs succeeded and initialized `stats`.
+        let stats = unsafe { stats.assume_init() };
+        #[allow(clippy::unnecessary_cast)]
+        let frsize = if stats.f_frsize > 0 {
+            stats.f_frsize as u64
+        } else {
+            stats.f_bsize as u64
+        };
+        #[allow(clippy::unnecessary_cast)]
+        (stats.f_bavail as u64).checked_mul(frsize)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
 }
 
 pub fn age(modified: Option<SystemTime>) -> String {
@@ -8006,6 +8114,7 @@ mod tests {
                 numbering: true,
                 number_start: 7,
                 number_width: 3,
+                ..BatchRenameOptions::default()
             },
         )
         .unwrap();
@@ -8024,19 +8133,41 @@ mod tests {
     }
 
     #[test]
+    fn batch_rename_case_and_preserve_extension() {
+        let root = test_root();
+        let first = root.join("hello_world.TXT");
+        let second = root.join("my-photo.PNG");
+        let dotfile = root.join(".bashrc");
+        fs::write(&first, b"a").unwrap();
+        fs::write(&second, b"b").unwrap();
+        fs::write(&dotfile, b"c").unwrap();
+        let changes = plan_batch_rename_with_options(
+            &[first.clone(), second.clone(), dotfile.clone()],
+            &BatchRenameOptions {
+                suffix: "_v2",
+                case: RenameCase::TitleCase,
+                preserve_extension: true,
+                ..BatchRenameOptions::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(changes[0].1, OsString::from("Hello_World_v2.TXT"));
+        assert_eq!(changes[1].1, OsString::from("My-Photo_v2.PNG"));
+        assert_eq!(changes[2].1, OsString::from(".Bashrc_v2"));
+        assert!(free_space(&root).is_some());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn batch_rename_regex_captures_preview_and_execute_without_overwrite() {
         let root = test_root();
         let old = root.join("image-004.jpeg");
         fs::write(&old, b"original payload").unwrap();
         let options = BatchRenameOptions {
-            prefix: "",
-            suffix: "",
             find: r"^image-(\d+)(\.jpeg)$",
             replace: "picture_${1}${2}",
             regex: true,
-            numbering: false,
-            number_start: 1,
-            number_width: 3,
+            ..BatchRenameOptions::default()
         };
         let changes = plan_batch_rename_with_options(std::slice::from_ref(&old), &options)
             .expect("regex capture preview");
@@ -8055,14 +8186,10 @@ mod tests {
         let source = root.join("image.jpeg");
         fs::write(&source, b"kept").unwrap();
         let options = BatchRenameOptions {
-            prefix: "",
-            suffix: "",
             find: "(",
             replace: "image",
             regex: true,
-            numbering: false,
-            number_start: 1,
-            number_width: 3,
+            ..BatchRenameOptions::default()
         };
         assert!(
             plan_batch_rename_with_options(std::slice::from_ref(&source), &options)
@@ -8088,14 +8215,9 @@ mod tests {
         let source = root.join("one.txt");
         fs::write(&source, b"original").unwrap();
         let default = BatchRenameOptions {
-            prefix: "",
-            suffix: "",
             find: "absent",
             replace: "new",
-            regex: false,
-            numbering: false,
-            number_start: 1,
-            number_width: 3,
+            ..BatchRenameOptions::default()
         };
         assert!(plan_batch_rename_with_options(std::slice::from_ref(&source), &default).is_err());
         let invalid = BatchRenameOptions {
@@ -8105,14 +8227,9 @@ mod tests {
         };
         assert!(plan_batch_rename_with_options(std::slice::from_ref(&source), &invalid).is_err());
         let duplicate = BatchRenameOptions {
-            prefix: "",
-            suffix: "",
             find: "one",
             replace: "two",
-            regex: false,
-            numbering: false,
-            number_start: 1,
-            number_width: 3,
+            ..BatchRenameOptions::default()
         };
         assert!(
             plan_batch_rename_with_options(&[source.clone(), source.clone()], &duplicate).is_err()
@@ -8525,14 +8642,10 @@ mod tests {
         let source = root.join(OsString::from_vec(b"raw-\xfe".to_vec()));
         fs::write(&source, b"payload").unwrap();
         let numbered = BatchRenameOptions {
-            prefix: "",
-            suffix: "",
-            find: "",
-            replace: "",
-            regex: false,
             numbering: true,
             number_start: 4,
             number_width: 2,
+            ..BatchRenameOptions::default()
         };
         let changes =
             plan_batch_rename_with_options(std::slice::from_ref(&source), &numbered).unwrap();
