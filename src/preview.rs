@@ -129,12 +129,55 @@ fn decode_image(bytes: &[u8], max_width: u32, max_height: u32) -> io::Result<Thu
 
 /// Generate tiny in-memory thumbnails from an already-open regular file.
 /// The caller schedules only visible cells and bounds the resident cache.
+pub fn video_thumbnail_extension(ext: &str) -> bool {
+    matches!(ext, "mp4" | "mkv" | "webm" | "avi" | "mov" | "m4v")
+}
+
 pub fn thumbnail(path: &Path) -> io::Result<Option<Thumbnail>> {
     let extension = path
         .extension()
         .and_then(|ext| ext.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
+    if extension == "pdf" {
+        let candidate = fs::metadata(path)?;
+        if !candidate.is_file() || candidate.len() > MAX_THUMBNAIL_BYTES {
+            return Ok(None);
+        }
+        let mut command = Command::new("pdftoppm");
+        command
+            .args([
+                "-f",
+                "1",
+                "-l",
+                "1",
+                "-singlefile",
+                "-scale-to",
+                "128",
+                "-png",
+                "-q",
+            ])
+            .arg(path);
+        let Ok(png) = bounded_external(command, 2 * 1024 * 1024, 4, "PDF thumbnail") else {
+            return Ok(None);
+        };
+        return decode_image(&png, 108, 108).map(Some);
+    }
+    if video_thumbnail_extension(&extension) {
+        let candidate = fs::metadata(path)?;
+        if !candidate.is_file() || candidate.len() > MAX_MEDIA_BYTES {
+            return Ok(None);
+        }
+        let mut command = Command::new("ffmpegthumbnailer");
+        command
+            .arg("-i")
+            .arg(path)
+            .args(["-o", "-", "-s", "128", "-c", "png", "-q", "8"]);
+        let Ok(png) = bounded_external(command, 2 * 1024 * 1024, 4, "Video thumbnail") else {
+            return Ok(None);
+        };
+        return decode_image(&png, 108, 108).map(Some);
+    }
     if !image_extension(&extension) {
         return Ok(None);
     }

@@ -678,6 +678,9 @@ pub enum ConflictPolicy {
     /// confirms matching contents. Mismatches and inconclusive checks abort
     /// the entire preflight without touching any path.
     SkipIfIdentical,
+    /// Explicitly confirmed replacement for non-directory targets: moves the
+    /// verified existing file to desktop Trash first, then publishes atomically.
+    ReplaceToTrash,
 }
 
 /// A single source's explicit choice in a copy or move batch. `ExactName`
@@ -690,6 +693,7 @@ pub enum TransferRule {
     SkipExisting,
     AbortOnConflict,
     SkipIfIdentical,
+    ReplaceToTrash,
     ExactName(OsString),
 }
 
@@ -701,6 +705,7 @@ impl TransferRule {
             Self::SkipExisting => ConflictPolicy::SkipExisting,
             Self::AbortOnConflict => ConflictPolicy::AbortOnConflict,
             Self::SkipIfIdentical => ConflictPolicy::SkipIfIdentical,
+            Self::ReplaceToTrash => ConflictPolicy::ReplaceToTrash,
         }
     }
 }
@@ -709,6 +714,7 @@ impl TransferRule {
 pub enum PlannedDisposition {
     Transfer,
     Skip,
+    Replace,
 }
 
 #[derive(Clone, Debug)]
@@ -718,7 +724,12 @@ pub struct PlannedItem {
     pub disposition: PlannedDisposition,
     pub collision: bool,
     pub renamed: bool,
+    pub source_size: u64,
+    pub source_modified: Option<SystemTime>,
+    pub existing_size: Option<u64>,
+    pub existing_modified: Option<SystemTime>,
     snapshot: fs::Metadata,
+    existing_snapshot: Option<fs::Metadata>,
 }
 
 #[derive(Clone, Debug)]
@@ -727,6 +738,7 @@ pub struct TransferPlan {
     pub collisions: usize,
     pub renamed: usize,
     pub skipped: usize,
+    pub replaced: usize,
 }
 
 struct PlanFailure {
@@ -2564,6 +2576,16 @@ fn perform_with_progress_and_items(
                         return Ok(());
                     }
                     ensure_same_source(source, &planned.snapshot)?;
+                    if planned.disposition == PlannedDisposition::Replace {
+                        let expected = planned.existing_snapshot.as_ref().ok_or_else(|| {
+                            io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                "Missing existing target snapshot for replacement",
+                            )
+                        })?;
+                        ensure_same_source(&planned.target, expected)?;
+                        trash::delete(&planned.target).map_err(io::Error::other)?;
+                    }
                     stage_and_publish(source, &planned.target, false, &mut transfer)
                 })();
                 match result {
@@ -2621,6 +2643,16 @@ fn perform_with_progress_and_items(
                     }
                     ensure_same_source(source, &planned.snapshot)?;
                     ensure_outside_source(source, &planned.target)?;
+                    if planned.disposition == PlannedDisposition::Replace {
+                        let expected = planned.existing_snapshot.as_ref().ok_or_else(|| {
+                            io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                "Missing existing target snapshot for replacement",
+                            )
+                        })?;
+                        ensure_same_source(&planned.target, expected)?;
+                        trash::delete(&planned.target).map_err(io::Error::other)?;
+                    }
                     match rename_without_overwrite(source, &planned.target) {
                         Ok(()) => transfer.advance(*bytes, &planned.target),
                         Err(error) if error.raw_os_error() == Some(libc::EXDEV) => {
@@ -3351,6 +3383,7 @@ fn plan_transfer_with_rules(
         collisions: 0,
         renamed: 0,
         skipped: 0,
+        replaced: 0,
     };
     for (index, (source, (normalized, snapshot))) in sources.iter().zip(snapshots).enumerate() {
         if cancelled.load(Ordering::Relaxed) {
@@ -3384,6 +3417,11 @@ fn plan_transfer_with_rules(
         let collision = !unchanged_move
             && (reserved.contains(&intended)
                 || occupied(&intended).map_err(|e| PlanFailure::at(index, e))?);
+        let existing_meta = if collision {
+            fs::symlink_metadata(&intended).ok()
+        } else {
+            None
+        };
         if collision {
             plan.collisions += 1;
         }
@@ -3410,6 +3448,30 @@ fn plan_transfer_with_rules(
                     format!("Destination already exists: {}", intended.display()),
                 ),
             ));
+        } else if collision && conflict == ConflictPolicy::ReplaceToTrash {
+            if reserved.contains(&intended) {
+                return Err(PlanFailure::at(
+                    index,
+                    io::Error::new(
+                        io::ErrorKind::AlreadyExists,
+                        "Multiple selected sources need the same destination; choose Keep both",
+                    ),
+                ));
+            }
+            if existing_meta.as_ref().is_some_and(fs::Metadata::is_dir) {
+                return Err(PlanFailure::at(
+                    index,
+                    io::Error::new(
+                        io::ErrorKind::AlreadyExists,
+                        format!(
+                            "Refusing to replace an existing folder ({}); choose Keep both or Skip",
+                            intended.display()
+                        ),
+                    ),
+                ));
+            }
+            reserved.insert(intended.clone());
+            (intended.clone(), PlannedDisposition::Replace)
         } else if collision && conflict == ConflictPolicy::SkipIfIdentical {
             if reserved.contains(&intended) {
                 return Err(PlanFailure::at(
@@ -3454,19 +3516,30 @@ fn plan_transfer_with_rules(
         };
         if disposition == PlannedDisposition::Skip {
             plan.skipped += 1;
+        } else if disposition == PlannedDisposition::Replace {
+            plan.replaced += 1;
         }
         let renamed = disposition == PlannedDisposition::Transfer
             && (target != intended || name != original_name);
         if renamed {
             plan.renamed += 1;
         }
+        let source_size = snapshot.len();
+        let source_modified = snapshot.modified().ok();
+        let existing_size = existing_meta.as_ref().map(fs::Metadata::len);
+        let existing_modified = existing_meta.as_ref().and_then(|m| m.modified().ok());
         plan.items.push(PlannedItem {
             source: source.clone(),
             target,
             disposition,
             collision,
             renamed,
+            source_size,
+            source_modified,
+            existing_size,
+            existing_modified,
             snapshot,
+            existing_snapshot: existing_meta,
         });
     }
     Ok(plan)
@@ -9826,5 +9899,57 @@ mod tests {
         assert!(error.to_string().contains("extended-attribute"), "{error}");
         assert_eq!(fs::read(&source).unwrap(), b"same bytes");
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn replace_to_trash_replaces_regular_file_and_refuses_directory() {
+        let root = std::env::temp_dir().join(format!(
+            "ricefield-replace-trash-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let src_dir = root.join("src");
+        let dst_dir = root.join("dst");
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::create_dir_all(&dst_dir).unwrap();
+
+        let src_file = src_dir.join("note.txt");
+        let dst_file = dst_dir.join("note.txt");
+        fs::write(&src_file, b"new content v2").unwrap();
+        fs::write(&dst_file, b"old content v1").unwrap();
+
+        let cancelled = AtomicBool::new(false);
+        let Ok(plan) = plan_transfer(
+            std::slice::from_ref(&src_file),
+            &dst_dir,
+            ConflictPolicy::ReplaceToTrash,
+            false,
+            &cancelled,
+        ) else {
+            panic!("plan should succeed for regular file replacement");
+        };
+        assert_eq!(plan.replaced, 1);
+        assert_eq!(plan.items.len(), 1);
+        assert_eq!(plan.items[0].disposition, PlannedDisposition::Replace);
+        assert_eq!(plan.items[0].source_size, 14);
+        assert_eq!(plan.items[0].existing_size, Some(14));
+
+        // Refuses replacing an existing directory.
+        let src_sub = src_dir.join("folder");
+        let dst_sub = dst_dir.join("folder");
+        fs::create_dir_all(&src_sub).unwrap();
+        fs::create_dir_all(&dst_sub).unwrap();
+        let Err(dir_err) = plan_transfer(
+            &[src_sub],
+            &dst_dir,
+            ConflictPolicy::ReplaceToTrash,
+            false,
+            &cancelled,
+        ) else {
+            panic!("replacing existing directory must be refused");
+        };
+        assert_eq!(dir_err.error.kind(), io::ErrorKind::AlreadyExists);
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

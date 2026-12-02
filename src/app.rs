@@ -1577,6 +1577,15 @@ enum Dialog {
         summary: String,
         identical: bool,
     },
+    RemoteName {
+        target_uri: String,
+        rename: bool,
+        value: String,
+    },
+    RemoteTrash {
+        uri: String,
+        label: String,
+    },
     Duplicates {
         generation: u64,
         result: Option<Result<duplicates::Report, String>>,
@@ -3973,6 +3982,7 @@ impl Explorer {
         self.preview_path = None;
         self.preview_content = None;
         self.preview_quick_look = false;
+        self.apply_folder_view(&path);
         self.current_mut().visit(Location::Local(path));
         self.scan(self.active);
         self.remember_session();
@@ -7390,6 +7400,40 @@ impl Explorer {
         map
     }
 
+    fn save_current_folder_view(&mut self) {
+        if !self.config.remember_folder_view || self.current().remote_uri.is_some() {
+            return;
+        }
+        let key = self.current().path.display().to_string();
+        if self.config.folder_views.len() >= 64
+            && !self.config.folder_views.contains_key(&key)
+            && let Some(first) = self.config.folder_views.keys().next().cloned()
+        {
+            self.config.folder_views.remove(&first);
+        }
+        self.config.folder_views.insert(
+            key,
+            crate::config::FolderViewPref {
+                view: self.config.view.clone(),
+                sort_by: self.config.sort_by.clone(),
+                descending: self.config.descending,
+            },
+        );
+        self.dirty_config = true;
+    }
+
+    fn apply_folder_view(&mut self, path: &Path) {
+        if !self.config.remember_folder_view {
+            return;
+        }
+        let key = path.display().to_string();
+        if let Some(pref) = self.config.folder_views.get(&key).cloned() {
+            self.config.view = pref.view;
+            self.config.sort_by = pref.sort_by;
+            self.config.descending = pref.descending;
+        }
+    }
+
     fn start_property_worker(&mut self, generation: u64, path: PathBuf) {
         self.property_worker_running = true;
         let sender = self.property_sender.clone();
@@ -10653,6 +10697,7 @@ impl Explorer {
                                     .clicked()
                                 {
                                     self.config.view = id.to_owned();
+                                    self.save_current_folder_view();
                                     self.dirty_config = true;
                                 }
                             }
@@ -10679,6 +10724,20 @@ impl Explorer {
                             )
                             .changed()
                         {
+                            self.dirty_config = true;
+                        }
+                        if ui
+                            .checkbox(
+                                &mut self.config.remember_folder_view,
+                                i18n::tr("Remember view & sort per folder"),
+                            )
+                            .changed()
+                        {
+                            if self.config.remember_folder_view {
+                                self.save_current_folder_view();
+                            } else {
+                                self.config.folder_views.clear();
+                            }
                             self.dirty_config = true;
                         }
                         ui.separator();
@@ -10953,6 +11012,7 @@ impl Explorer {
                     {
                         self.config.descending = !self.config.descending;
                         self.dirty_config = true;
+                        self.save_current_folder_view();
                         for i in 0..self.tabs.len() {
                             self.rebuild_visible(i);
                         }
@@ -11487,6 +11547,19 @@ impl Explorer {
                         }).clicked() {
                         self.open_remote_upload();
                     }
+                    if ui.add_enabled(remote_write_safe, egui::Button::new("New folder…"))
+                        .on_hover_text(if remote_write_safe {
+                            "Create a new folder on this remote share"
+                        } else {
+                            "Remote folder creation is disabled on this backend (e.g. MTP)"
+                        }).clicked()
+                        && let Some(current_uri) = self.current().remote_uri.clone() {
+                        self.dialog = Some(Dialog::RemoteName {
+                            target_uri: current_uri,
+                            rename: false,
+                            value: String::new(),
+                        });
+                    }
                     if ui.add_enabled(selected.as_ref().is_some_and(|entry| entry.is_directory),
                         egui::Button::new("Open folder")).clicked() {
                         selected_action = selected.as_ref().map(|entry| (entry.uri.clone(), false));
@@ -11560,6 +11633,8 @@ impl Explorer {
                     let mut open_new_tab = None;
                     let mut preview = None;
                     let mut download = None;
+                    let mut rename_item = None;
+                    let mut trash_item = None;
                     let mut choose = None;
                     let active_uri = self.current().remote_selected_uri.clone();
                     let entries = &self.current().remote_entries;
@@ -11607,6 +11682,17 @@ impl Explorer {
                                     download = Some((entry.uri.clone(), entry.name.clone(), entry.is_directory));
                                     ui.close();
                                 }
+                                if remote_write_safe && (entry.is_directory || entry.is_regular_file) {
+                                    ui.separator();
+                                    if ui.button(i18n::tr("Rename…")).clicked() {
+                                        rename_item = Some((entry.uri.clone(), display_name.to_string()));
+                                        ui.close();
+                                    }
+                                    if ui.button(i18n::tr("Move to Trash…")).clicked() {
+                                        trash_item = Some((entry.uri.clone(), display_name.to_string()));
+                                        ui.close();
+                                    }
+                                }
                             });
                         }
                     });
@@ -11622,6 +11708,15 @@ impl Explorer {
                     }
                     if let Some((uri, name, is_directory)) = download {
                         self.start_remote_download(uri, name, is_directory);
+                    }
+                    if let Some((uri, current_name)) = rename_item {
+                        self.dialog = Some(Dialog::RemoteName {
+                            target_uri: uri,
+                            rename: true,
+                            value: current_name,
+                        });
+                    } else if let Some((uri, label)) = trash_item {
+                        self.dialog = Some(Dialog::RemoteTrash { uri, label });
                     }
                     }
                 }
@@ -11699,6 +11794,7 @@ impl Explorer {
                     self.config.descending = false;
                 }
                 self.dirty_config = true;
+                self.save_current_folder_view();
                 for index in 0..self.tabs.len() {
                     self.rebuild_visible(index);
                 }
@@ -12531,6 +12627,8 @@ impl Explorer {
         let mut trash_empty = false;
         let mut custom_action_save: Option<(Option<usize>, CustomAction)> = None;
         let mut custom_action_delete: Option<usize> = None;
+        let mut remote_name_commit: Option<(String, bool, String)> = None;
+        let mut remote_trash_commit: Option<String> = None;
         let mut theme_editor_outcome = None;
         let analysis_busy = self.analysis_worker_running;
         let existing_custom_actions = self.config.custom_actions.clone();
@@ -13104,6 +13202,11 @@ impl Explorer {
                                 ConflictPolicy::SkipIfIdentical,
                                 i18n::tr("Skip only matching contents — reject different or unverifiable files"),
                             ).changed();
+                            policy_changed |= ui.radio_value(
+                                conflict,
+                                ConflictPolicy::ReplaceToTrash,
+                                i18n::tr("Replace existing — move old file to Trash first (recoverable)"),
+                            ).changed();
                             let mut rule_changed = false;
                             if !rules.is_empty() {
                                 ui.separator();
@@ -13123,6 +13226,7 @@ impl Explorer {
                                                         filesystem::TransferRule::SkipExisting => "Skip existing",
                                                         filesystem::TransferRule::AbortOnConflict => "Require free",
                                                         filesystem::TransferRule::SkipIfIdentical => "Skip identical",
+                                                        filesystem::TransferRule::ReplaceToTrash => "Replace (via Trash)",
                                                         filesystem::TransferRule::ExactName(_) => "Exact name",
                                                     };
                                                     egui::ComboBox::from_id_salt("transfer-rule")
@@ -13133,6 +13237,7 @@ impl Explorer {
                                                             rule_changed |= ui.selectable_value(rule, filesystem::TransferRule::SkipExisting, "Skip existing").changed();
                                                             rule_changed |= ui.selectable_value(rule, filesystem::TransferRule::AbortOnConflict, "Require free").changed();
                                                             rule_changed |= ui.selectable_value(rule, filesystem::TransferRule::SkipIfIdentical, "Skip identical").changed();
+                                                            rule_changed |= ui.selectable_value(rule, filesystem::TransferRule::ReplaceToTrash, "Replace (via Trash)").changed();
                                                             if ui.selectable_label(matches!(rule, filesystem::TransferRule::ExactName(_)), "Exact name…").clicked()
                                                                 && !matches!(rule, filesystem::TransferRule::ExactName(_)) {
                                                                     *rule = filesystem::TransferRule::ExactName(std::ffi::OsString::new());
@@ -13196,27 +13301,45 @@ impl Explorer {
                                     }
                                     Some(Ok(plan)) => {
                                         ui.strong(format!(
-                                            "Preflight: {} selected · {} name collision(s) · {} renamed · {} skipped",
+                                            "Preflight: {} selected · {} collision(s) · {} renamed · {} skipped · {} replaced",
                                             plan.items.len(), plan.collisions,
-                                            plan.renamed, plan.skipped
+                                            plan.renamed, plan.skipped, plan.replaced
                                         ));
-                                        egui::ScrollArea::vertical().max_height(190.0).show_rows(
+                                        egui::ScrollArea::vertical().max_height(210.0).show_rows(
                                             ui,
-                                            20.0,
+                                            26.0,
                                             plan.items.len(),
                                             |ui, rows| {
                                                 for planned in &plan.items[rows] {
-                                                    let decision = if planned.disposition
-                                                        == filesystem::PlannedDisposition::Skip
-                                                    {
-                                                        "Skip"
-                                                    } else if planned.renamed {
-                                                        "Rename incoming"
-                                                    } else {
-                                                        "Transfer"
+                                                    let decision = match planned.disposition {
+                                                        filesystem::PlannedDisposition::Skip => "Skip",
+                                                        filesystem::PlannedDisposition::Replace => {
+                                                            "Replace (old → Trash)"
+                                                        }
+                                                        filesystem::PlannedDisposition::Transfer => {
+                                                            if planned.renamed {
+                                                                "Rename incoming"
+                                                            } else {
+                                                                "Transfer"
+                                                            }
+                                                        }
                                                     };
                                                     let source =
                                                         planned.source.display().to_string();
+                                                    let comparison = if planned.collision {
+                                                        format!(
+                                                            "Source: {}, {}  vs  Existing: {}, {}",
+                                                            filesystem::human_size(planned.source_size),
+                                                            filesystem::age(planned.source_modified),
+                                                            planned
+                                                                .existing_size
+                                                                .map(filesystem::human_size)
+                                                                .unwrap_or_else(|| "—".into()),
+                                                            filesystem::age(planned.existing_modified),
+                                                        )
+                                                    } else {
+                                                        String::new()
+                                                    };
                                                     ui.horizontal(|ui| {
                                                         ui.small(
                                                             if planned.collision && !planned.renamed
@@ -13226,12 +13349,15 @@ impl Explorer {
                                                                 decision.to_owned()
                                                             },
                                                         );
-                                                        ui.monospace(shorten(&source, 45))
+                                                        ui.monospace(shorten(&source, 36))
                                                             .on_hover_text(format!(
-                                                                "Source: {}\nDestination: {}",
+                                                                "Source: {}\nDestination: {}\n{comparison}",
                                                                 planned.source.display(),
                                                                 planned.target.display()
                                                             ));
+                                                        if !comparison.is_empty() {
+                                                            ui.small(comparison);
+                                                        }
                                                     });
                                                 }
                                             },
@@ -13240,7 +13366,7 @@ impl Explorer {
                                     }
                                 }
                             };
-                            ui.small("Preview only: the worker rechecks paths before execution. Matching contents are compared read-only (up to 512 MiB / 10,000 entries); this is not a permanent integrity guarantee. No existing file is overwritten.");
+                            ui.small("Preview only: the worker rechecks paths before execution. Replace moves the verified existing file to desktop Trash before atomic publication.");
                             ui.horizontal(|ui| {
                                 if ui.button(i18n::tr("Cancel")).clicked() {
                                     dismiss = true;
@@ -13483,6 +13609,62 @@ impl Explorer {
                                     action = Some(Action::Delete {
                                         paths: paths.clone(),
                                     });
+                                    dismiss = true;
+                                }
+                            });
+                        },
+                    );
+                }
+                Dialog::RemoteName {
+                    target_uri,
+                    rename,
+                    value,
+                } => {
+                    let title = if *rename {
+                        i18n::tr("Rename remote item")
+                    } else {
+                        i18n::tr("New remote folder")
+                    };
+                    shell_components::show_dialog(context, title, false, None, |ui| {
+                        ui.small(target_uri.as_str());
+                        let input = ui.text_edit_singleline(value);
+                        input.request_focus();
+                        let submit = input.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                        ui.horizontal(|ui| {
+                            if ui.button(i18n::tr("Cancel")).clicked() {
+                                dismiss = true;
+                            }
+                            let label = if *rename {
+                                i18n::tr("Rename")
+                            } else {
+                                i18n::tr("Create")
+                            };
+                            if ui.button(label).clicked() || submit {
+                                let trimmed = value.trim().to_string();
+                                if !trimmed.is_empty() {
+                                    remote_name_commit =
+                                        Some((target_uri.clone(), *rename, trimmed));
+                                    dismiss = true;
+                                }
+                            }
+                        });
+                    });
+                }
+                Dialog::RemoteTrash { uri, label } => {
+                    shell_components::show_dialog(
+                        context,
+                        i18n::tr("Move remote item to Trash?"),
+                        false,
+                        None,
+                        |ui| {
+                            ui.label(label.as_str());
+                            ui.small(uri.as_str());
+                            ui.horizontal(|ui| {
+                                if ui.button(i18n::tr("Cancel")).clicked() {
+                                    dismiss = true;
+                                }
+                                if ui.button(i18n::tr("Move to Trash")).clicked() {
+                                    remote_trash_commit = Some(uri.clone());
                                     dismiss = true;
                                 }
                             });
@@ -13927,6 +14109,35 @@ impl Explorer {
             {
                 *preview_generation = generation;
                 *preview = None;
+            }
+        }
+        if let Some((target_uri, rename, name)) = remote_name_commit {
+            let result = if rename {
+                volume::rename_remote(&target_uri, &name)
+                    .map(|_| format!("Renamed remote item to {name}"))
+            } else {
+                volume::create_remote_folder(&target_uri, &name)
+                    .map(|_| format!("Created remote folder {name}"))
+            };
+            match result {
+                Ok(message) => {
+                    self.status = Some((message, false));
+                    self.scan(self.active);
+                }
+                Err(error) => {
+                    self.status = Some((error.to_string(), true));
+                }
+            }
+        }
+        if let Some(uri) = remote_trash_commit {
+            match volume::trash_remote(&uri) {
+                Ok(()) => {
+                    self.status = Some(("Moved remote item to Trash".into(), false));
+                    self.scan(self.active);
+                }
+                Err(error) => {
+                    self.status = Some((error.to_string(), true));
+                }
             }
         }
         if let Some(action) = action {

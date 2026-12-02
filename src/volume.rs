@@ -702,6 +702,100 @@ fn execute_authenticated(
     result
 }
 
+fn validate_remote_name(name: &str) -> Result<&str, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty()
+        || trimmed == "."
+        || trimmed == ".."
+        || trimmed.contains(['/', '\\', '\0'])
+        || trimmed.len() > 200
+        || trimmed.chars().any(char::is_control)
+    {
+        return Err("Enter a valid remote name without slashes or control characters".into());
+    }
+    Ok(trimmed)
+}
+
+fn encode_remote_segment(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for byte in name.as_bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(*byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(char::from(*byte));
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+fn ensure_writable_remote_uri(uri: &str) -> Result<String, String> {
+    let Ok(crate::location::Location::Remote(parsed)) =
+        crate::location::Location::parse(uri.into())
+    else {
+        return Err("Invalid remote URI".into());
+    };
+    if parsed.scheme == crate::location::RemoteScheme::Mtp {
+        return Err("MTP remote mutations remain disabled for safety".into());
+    }
+    Ok(parsed.uri)
+}
+
+/// Create a new remote folder via `gio mkdir` (fails closed if the folder already exists).
+pub fn create_remote_folder(parent_uri: &str, name: &str) -> Result<String, String> {
+    let base = ensure_writable_remote_uri(parent_uri)?;
+    let clean = validate_remote_name(name)?;
+    let target = format!(
+        "{}/{}",
+        base.trim_end_matches('/'),
+        encode_remote_segment(clean)
+    );
+    let mut cmd = Command::new("gio");
+    cmd.args(["mkdir", "--", &target]).env("LC_ALL", "C");
+    let cancelled = AtomicBool::new(false);
+    capture_gio(
+        cmd,
+        8192,
+        Duration::from_secs(15),
+        &cancelled,
+        "Create remote folder",
+    )?;
+    Ok(target)
+}
+
+/// Rename a remote item via `gio rename` (validates filename strictly; no shell).
+pub fn rename_remote(uri: &str, new_name: &str) -> Result<(), String> {
+    let clean_uri = ensure_writable_remote_uri(uri)?;
+    let clean_name = validate_remote_name(new_name)?;
+    let mut cmd = Command::new("gio");
+    cmd.args(["rename", "--", &clean_uri, clean_name])
+        .env("LC_ALL", "C");
+    let cancelled = AtomicBool::new(false);
+    capture_gio(
+        cmd,
+        8192,
+        Duration::from_secs(15),
+        &cancelled,
+        "Rename remote item",
+    )?;
+    Ok(())
+}
+
+/// Move a remote item to remote Trash via `gio trash` (fails closed if unsupported).
+pub fn trash_remote(uri: &str) -> Result<(), String> {
+    let clean_uri = ensure_writable_remote_uri(uri)?;
+    let mut cmd = Command::new("gio");
+    cmd.args(["trash", "--", &clean_uri]).env("LC_ALL", "C");
+    let cancelled = AtomicBool::new(false);
+    capture_gio(
+        cmd,
+        8192,
+        Duration::from_secs(15),
+        &cancelled,
+        "Trash remote item",
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -995,5 +1089,25 @@ mod tests {
             "Broken remote stream",
         );
         assert!(failure.unwrap_err().contains("failed"));
+    }
+
+    #[test]
+    fn remote_write_validation_rejects_mtp_and_unsafe_names() {
+        assert!(ensure_writable_remote_uri("smb://nas/share/docs").is_ok());
+        assert!(ensure_writable_remote_uri("sftp://host/home/user").is_ok());
+        assert!(ensure_writable_remote_uri("davs://cloud.example/remote.php/dav/files").is_ok());
+        assert!(ensure_writable_remote_uri("mtp://phone/Internal").is_err());
+        assert!(ensure_writable_remote_uri("file:///tmp").is_err());
+
+        assert_eq!(
+            validate_remote_name("Reports 2026").unwrap(),
+            "Reports 2026"
+        );
+        assert!(validate_remote_name("").is_err());
+        assert!(validate_remote_name(".").is_err());
+        assert!(validate_remote_name("..").is_err());
+        assert!(validate_remote_name("a/b").is_err());
+        assert!(validate_remote_name("bad\nname").is_err());
+        assert_eq!(encode_remote_segment("a b%c"), "a%20b%25c");
     }
 }

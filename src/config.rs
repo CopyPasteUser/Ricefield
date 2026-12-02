@@ -118,6 +118,14 @@ impl SavedSearch {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FolderViewPref {
+    pub view: String,
+    pub sort_by: String,
+    pub descending: bool,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -152,6 +160,8 @@ pub struct Config {
     pub session_closed: Vec<StoredClosedTab>,
     pub zoom_level: f32,
     pub single_click_open: bool,
+    pub remember_folder_view: bool,
+    pub folder_views: std::collections::BTreeMap<String, FolderViewPref>,
     pub custom_actions: Vec<crate::custom_actions::CustomAction>,
 }
 
@@ -186,6 +196,8 @@ impl Default for Config {
             session_closed: Vec::new(),
             zoom_level: 1.0,
             single_click_open: false,
+            remember_folder_view: false,
+            folder_views: std::collections::BTreeMap::new(),
             custom_actions: Vec::new(),
         }
     }

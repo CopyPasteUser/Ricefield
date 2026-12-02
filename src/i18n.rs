@@ -581,6 +581,13 @@ fn translate(language: Language, source: &'static str) -> &'static str {
         "Volumes" => "Datenträger",
         "Collapsible sidebar groups" => "Einklappbare Seitenleistengruppen",
         "Status bar" => "Statusleiste",
+        "Replace existing — move old file to Trash first (recoverable)" => {
+            "Vorhandene ersetzen – alte Datei zuerst in den Papierkorb verschieben (wiederherstellbar)"
+        }
+        "Remember view & sort per folder" => "Ansicht & Sortierung je Ordner merken",
+        "New remote folder" => "Neuer Remote-Ordner",
+        "Rename remote item" => "Remote-Element umbenennen",
+        "Move remote item to Trash?" => "Remote-Element in den Papierkorb verschieben?",
         _ => source,
     }
 }

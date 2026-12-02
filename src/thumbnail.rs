@@ -30,7 +30,18 @@ struct Key {
 
 impl Key {
     fn from_entry(entry: &Entry) -> Option<Self> {
-        if entry.is_dir || entry.is_symlink || entry.kind() != "Image" {
+        if entry.is_dir || entry.is_symlink {
+            return None;
+        }
+        let ext = entry
+            .path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let supported =
+            entry.kind() == "Image" || ext == "pdf" || preview::video_thumbnail_extension(&ext);
+        if !supported {
             return None;
         }
         Some(Self {
