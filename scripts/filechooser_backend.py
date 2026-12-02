@@ -71,14 +71,19 @@ def serialize_request(mode: str, title: str, options: dict[str, object]) -> byte
     folder = path_uri(unpack_variant(options.get("current_folder")))
     current_file = path_uri(unpack_variant(options.get("current_file")))
     if mode == "save" and current_file:
-        folder = current_file.rsplit("/", 1)[0] or folder
+        parent = current_file.rsplit("/", 1)[0]
+        if parent == "file://":
+            folder = "file:///"
+        elif parent:
+            folder = parent
         if not isinstance(unpack_variant(options.get("current_name")), str):
             lines.append("current_name = " + quoted(unquote(current_file.rsplit("/", 1)[-1])))
     if folder:
         lines.append(f"folder = {quoted(folder)}")
-    filters = unpack_variant(options.get("filters", []))
-    if not isinstance(filters, (list, tuple)):
-        filters = []
+    filters = list(unpack_variant(options.get("filters", [])) or [])
+    current_filter = unpack_variant(options.get("current_filter"))
+    if current_filter is not None and not filters:
+        filters = [current_filter]
     if len(filters) > 64:
         raise ValueError("Too many filters")
     filter_sections = []
@@ -91,10 +96,9 @@ def serialize_request(mode: str, title: str, options: dict[str, object]) -> byte
                        if int(kind) in (0, 1) and pattern]
         filter_sections.append("rules = [" + ", ".join(
             f"[{kind}, {quoted(pattern)}]" for kind, pattern in valid_rules) + "]")
-    current_filter = unpack_variant(options.get("current_filter"))
     if current_filter is not None:
         try:
-            idx = list(filters).index(current_filter)
+            idx = filters.index(current_filter)
             lines.append(f"selected_filter = {idx}")
         except ValueError:
             pass
@@ -151,7 +155,10 @@ def parse_result(output: bytes, mode: str, options: dict[str, object]) -> dict[s
         chosen.append((identifier, value))
     result: dict[str, object] = {"uris": uris, "choices": chosen}
     index = data.get("selected_filter")
-    filters = unpack_variant(options.get("filters", []))
+    filters = list(unpack_variant(options.get("filters", [])) or [])
+    current_filter = unpack_variant(options.get("current_filter"))
+    if current_filter is not None and not filters:
+        filters = [current_filter]
     if isinstance(index, int) and 0 <= index < len(filters):
         result["current_filter"] = filters[index]
     return result
@@ -185,6 +192,7 @@ def run_picker(binary: str, payload: bytes, mode: str, options: dict[str, object
 
 
 def serve(binary: str) -> None:
+    import signal
     import gi
     gi.require_version("Gio", "2.0")
     from gi.repository import Gio, GLib
@@ -205,6 +213,16 @@ def serve(binary: str) -> None:
     loop = GLib.MainLoop()
     active: dict[str, dict] = {}
     connection_ref = [None]
+
+    def terminate_all() -> None:
+        for item in list(active.values()):
+            item["cancelled"].set()
+            proc = item.get("process")
+            if proc is not None and proc.poll() is None:
+                try:
+                    proc.terminate()
+                except OSError:
+                    pass
 
     def complete(handle: str, code: int, values: dict[str, object]) -> bool:
         item = active.pop(handle, None)
@@ -282,11 +300,23 @@ def serve(binary: str) -> None:
 
     def lost(_connection, _name):
         LOG.error("Lost FileChooser D-Bus name")
+        terminate_all()
         loop.quit()
+
+    def on_signal() -> bool:
+        terminate_all()
+        loop.quit()
+        return False
+
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        GLib.unix_signal_add(GLib.PRIORITY_HIGH, sig, on_signal)
 
     Gio.bus_own_name(Gio.BusType.SESSION, BUS_NAME, Gio.BusNameOwnerFlags.NONE,
                      acquired, None, lost)
-    loop.run()
+    try:
+        loop.run()
+    finally:
+        terminate_all()
 
 
 def main() -> int:

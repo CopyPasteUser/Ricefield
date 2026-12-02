@@ -82,6 +82,24 @@ class ProtocolTests(unittest.TestCase):
                 b'uris = ["file:///tmp/a"]\n[[selections]]\nid = "unexpected"\nvalue = "yes"\n',
                 "open", {"choices": []})
 
+    def test_root_current_file_and_standalone_current_filter(self):
+        root_save = tomllib.loads(backend.serialize_request("save", "Save at root", {
+            "current_file": b"/report.txt\x00",
+        }).decode())
+        self.assertEqual(root_save["folder"], "file:///")
+        self.assertEqual(root_save["current_name"], "report.txt")
+
+        standalone_filter = ("Images", [(0, "*.png"), (0, "*.jpg")])
+        opts = {"current_filter": standalone_filter}
+        req = tomllib.loads(backend.serialize_request("open", "Open image", opts).decode())
+        self.assertEqual(req["selected_filter"], 0)
+        self.assertEqual(len(req["filters"]), 1)
+        self.assertEqual(req["filters"][0]["name"], "Images")
+        reply = backend.parse_result(
+            b'uris = ["file:///tmp/photo.png"]\nselected_filter = 0\n',
+            "open", opts)
+        self.assertEqual(reply["current_filter"], standalone_filter)
+
 
 class SetupTests(unittest.TestCase):
     def setUp(self):

@@ -2,6 +2,7 @@
 //! isolated UI process and exchanges bounded TOML over stdin/stdout.
 //! It never writes selected files or changes Explorer's saved sessions.
 
+use crate::{config, filesystem, theme::Theme};
 use eframe::egui;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -10,6 +11,7 @@ use std::{
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
     sync::OnceLock,
+    time::SystemTime,
 };
 
 #[derive(Debug, Clone, Deserialize)]
@@ -72,6 +74,15 @@ struct Entry {
     path: PathBuf,
     directory: bool,
     name: String,
+    size: u64,
+    modified: Option<SystemTime>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SortBy {
+    Name,
+    Size,
+    Modified,
 }
 
 fn valid_name(name: &str) -> bool {
@@ -98,10 +109,13 @@ fn file_uri(path: &Path) -> Result<String, String> {
 }
 
 fn initial_folder(uri: &str) -> PathBuf {
-    let parsed = crate::location::Location::parse(uri.into());
-    let candidate = match parsed {
-        Ok(crate::location::Location::Local(path)) if path.is_absolute() => path,
-        _ => PathBuf::new(),
+    let candidate = if uri.is_empty() {
+        PathBuf::new()
+    } else {
+        match crate::location::Location::parse(uri.into()) {
+            Ok(crate::location::Location::Local(path)) if path.is_absolute() => path,
+            _ => PathBuf::new(),
+        }
     };
     if candidate.is_dir() {
         candidate
@@ -113,10 +127,12 @@ fn initial_folder(uri: &str) -> PathBuf {
     }
 }
 
-// Match the common GPattern-compatible *, ? patterns. Complex POSIX brackets
-// are left unmatched rather than silently widening a restrictive file filter.
+// Match the common GPattern-compatible *, ? patterns case-insensitively on
+// UTF-8 lowercase strings so camera photos like IMG_001.JPG match *.jpg.
 fn wildcard(pattern: &str, name: &str) -> bool {
-    let (p, n) = (pattern.as_bytes(), name.as_bytes());
+    let pattern_lower = pattern.to_lowercase();
+    let name_lower = name.to_lowercase();
+    let (p, n) = (pattern_lower.as_bytes(), name_lower.as_bytes());
     let (mut i, mut j, mut star, mut after_star) = (0, 0, None, 0);
     while j < n.len() {
         if i < p.len() && (p[i] == b'?' || p[i] == n[j]) {
@@ -202,23 +218,33 @@ struct Picker {
     request: Request,
     folder: PathBuf,
     address: String,
+    back: Vec<PathBuf>,
+    forward: Vec<PathBuf>,
+    places: Vec<(&'static str, PathBuf)>,
+    bookmarks: Vec<PathBuf>,
+    volumes: Vec<filesystem::MountedVolume>,
     entries: Vec<Entry>,
     selected: BTreeSet<PathBuf>,
+    last_selected: Option<usize>,
     file_name: String,
+    search_query: String,
     show_hidden: bool,
+    sort_by: SortBy,
+    sort_desc: bool,
     current_filter: usize,
     choice_values: Vec<String>,
     message: String,
     overwrite_pending: Option<PathBuf>,
+    new_folder_open: bool,
+    new_folder_name: String,
+    focus_address: bool,
+    focus_search: bool,
+    focus_new_folder: bool,
 }
 
 impl Picker {
-    fn new(request: Request) -> Self {
-        let folder = if request.folder.is_empty() {
-            initial_folder("/")
-        } else {
-            initial_folder(&request.folder)
-        };
+    fn new(request: Request, bookmarks: Vec<PathBuf>) -> Self {
+        let folder = initial_folder(&request.folder);
         let current_filter = request
             .selected_filter
             .unwrap_or(0)
@@ -235,18 +261,34 @@ impl Picker {
             })
             .collect();
         let file_name = request.current_name.clone();
+        let places = config::sidebar_places();
+        let volumes = filesystem::mounted_volumes();
         let mut picker = Self {
             request,
             address: folder.to_string_lossy().into_owned(),
             folder,
+            back: Vec::new(),
+            forward: Vec::new(),
+            places,
+            bookmarks,
+            volumes,
             entries: Vec::new(),
             selected: BTreeSet::new(),
+            last_selected: None,
             file_name,
+            search_query: String::new(),
             show_hidden: false,
+            sort_by: SortBy::Name,
+            sort_desc: false,
             current_filter,
             choice_values,
             message: String::new(),
             overwrite_pending: None,
+            new_folder_open: false,
+            new_folder_name: String::new(),
+            focus_address: false,
+            focus_search: false,
+            focus_new_folder: false,
         };
         picker.refresh();
         picker
@@ -256,21 +298,87 @@ impl Picker {
         self.request.directory || self.request.mode == "save_files"
     }
 
-    fn navigate(&mut self, path: PathBuf) {
+    fn navigate_internal(&mut self, path: PathBuf, record_history: bool) {
         if !path.is_dir() {
             self.message = "Folder is not accessible".into();
             return;
         }
+        if record_history && path != self.folder {
+            self.back.push(self.folder.clone());
+            if self.back.len() > 64 {
+                self.back.remove(0);
+            }
+            self.forward.clear();
+        }
         self.folder = path;
         self.address = self.folder.to_string_lossy().into_owned();
         self.selected.clear();
+        self.last_selected = None;
         self.overwrite_pending = None;
         self.message.clear();
         self.refresh();
     }
 
+    fn navigate(&mut self, path: PathBuf) {
+        self.navigate_internal(path, true);
+    }
+
+    fn go_back(&mut self) {
+        if let Some(prev) = self.back.pop() {
+            self.forward.push(self.folder.clone());
+            self.navigate_internal(prev, false);
+        }
+    }
+
+    fn go_forward(&mut self) {
+        if let Some(next) = self.forward.pop() {
+            self.back.push(self.folder.clone());
+            self.navigate_internal(next, false);
+        }
+    }
+
+    fn create_new_folder(&mut self) -> Result<(), String> {
+        let name = self.new_folder_name.trim().to_owned();
+        if !valid_name(&name) {
+            return Err("Enter a valid folder name without slashes".into());
+        }
+        let target = self.folder.join(&name);
+        if target.exists() {
+            return Err(format!("'{name}' already exists"));
+        }
+        std::fs::create_dir(&target).map_err(|error| format!("Cannot create folder: {error}"))?;
+        self.new_folder_open = false;
+        self.new_folder_name.clear();
+        self.navigate(target);
+        Ok(())
+    }
+
+    fn sort_entries(&mut self) {
+        let sort_by = self.sort_by;
+        let desc = self.sort_desc;
+        self.entries.sort_by(|a, b| {
+            let ord = b.directory.cmp(&a.directory).then_with(|| match sort_by {
+                SortBy::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+                SortBy::Size => a
+                    .size
+                    .cmp(&b.size)
+                    .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())),
+                SortBy::Modified => a
+                    .modified
+                    .cmp(&b.modified)
+                    .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())),
+            });
+            if a.directory == b.directory && desc {
+                ord.reverse()
+            } else {
+                ord
+            }
+        });
+    }
+
     fn refresh(&mut self) {
         self.entries.clear();
+        let needle = self.search_query.trim().to_lowercase();
         match std::fs::read_dir(&self.folder) {
             Ok(items) => {
                 for item in items.take(5000) {
@@ -278,6 +386,9 @@ impl Picker {
                     let path = item.path();
                     let name = item.file_name().to_string_lossy().into_owned();
                     if !self.show_hidden && name.starts_with('.') {
+                        continue;
+                    }
+                    if !needle.is_empty() && !name.to_lowercase().contains(&needle) {
                         continue;
                     }
                     let Ok(kind) = item.file_type() else {
@@ -296,20 +407,81 @@ impl Picker {
                     {
                         continue;
                     }
+                    let meta = item.metadata().ok();
                     self.entries.push(Entry {
                         path,
                         directory,
                         name,
+                        size: meta.as_ref().map_or(0, std::fs::Metadata::len),
+                        modified: meta.and_then(|m| m.modified().ok()),
                     });
                 }
-                self.entries.sort_by(|a, b| {
-                    b.directory
-                        .cmp(&a.directory)
-                        .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-                });
+                self.sort_entries();
             }
             Err(error) => self.message = format!("Cannot list directory: {error}"),
         }
+    }
+
+    fn select_index(&mut self, idx: usize, modifiers: egui::Modifiers) {
+        let Some(entry) = self.entries.get(idx).cloned() else {
+            return;
+        };
+        if entry.directory && !self.folder_mode() {
+            self.selected.clear();
+            self.selected.insert(entry.path);
+            self.last_selected = Some(idx);
+            return;
+        }
+        if self.request.multiple && modifiers.shift {
+            let anchor = self
+                .last_selected
+                .unwrap_or(idx)
+                .min(self.entries.len() - 1);
+            let (start, end) = if anchor <= idx {
+                (anchor, idx)
+            } else {
+                (idx, anchor)
+            };
+            self.selected.clear();
+            for item in &self.entries[start..=end] {
+                if self.folder_mode() || !item.directory {
+                    self.selected.insert(item.path.clone());
+                }
+            }
+            self.last_selected = Some(idx);
+        } else if self.request.multiple && modifiers.command {
+            if !self.selected.remove(&entry.path) {
+                self.selected.insert(entry.path);
+            }
+            self.last_selected = Some(idx);
+        } else {
+            self.selected.clear();
+            self.selected.insert(entry.path);
+            self.last_selected = Some(idx);
+            if self.request.mode == "save" && !entry.directory {
+                self.file_name = entry.name;
+                self.overwrite_pending = None;
+            }
+        }
+    }
+
+    fn move_selection(&mut self, delta: isize) {
+        if self.entries.is_empty() {
+            return;
+        }
+        let target = match self.last_selected {
+            Some(idx) => {
+                (idx as isize + delta).clamp(0, (self.entries.len() - 1) as isize) as usize
+            }
+            None => {
+                if delta >= 0 {
+                    0
+                } else {
+                    self.entries.len() - 1
+                }
+            }
+        };
+        self.select_index(target, egui::Modifiers::default());
     }
 
     fn choose(&mut self, ctx: &egui::Context) {
@@ -411,116 +583,230 @@ impl Picker {
             selections,
         })
     }
+
+    fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        let typing = ctx.egui_wants_keyboard_input();
+        let (
+            esc,
+            ctrl_l,
+            ctrl_f,
+            ctrl_h,
+            ctrl_n,
+            refresh,
+            alt_left,
+            alt_right,
+            alt_up,
+            backspace,
+            up,
+            down,
+            home,
+            end,
+            enter,
+        ) = ctx.input(|input| {
+            let m = input.modifiers;
+            (
+                input.key_pressed(egui::Key::Escape),
+                m.command && input.key_pressed(egui::Key::L),
+                m.command && input.key_pressed(egui::Key::F),
+                m.command && input.key_pressed(egui::Key::H),
+                m.command && input.key_pressed(egui::Key::N),
+                input.key_pressed(egui::Key::F5) || (m.command && input.key_pressed(egui::Key::R)),
+                m.alt && input.key_pressed(egui::Key::ArrowLeft),
+                m.alt && input.key_pressed(egui::Key::ArrowRight),
+                m.alt && input.key_pressed(egui::Key::ArrowUp),
+                !typing && input.key_pressed(egui::Key::Backspace),
+                !typing && input.key_pressed(egui::Key::ArrowUp),
+                !typing && input.key_pressed(egui::Key::ArrowDown),
+                !typing && input.key_pressed(egui::Key::Home),
+                !typing && input.key_pressed(egui::Key::End),
+                !typing && input.key_pressed(egui::Key::Enter),
+            )
+        });
+        if esc {
+            if self.new_folder_open {
+                self.new_folder_open = false;
+                self.new_folder_name.clear();
+            } else {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            return;
+        }
+        if ctrl_l {
+            self.focus_address = true;
+        }
+        if ctrl_f {
+            self.focus_search = true;
+        }
+        if ctrl_h {
+            self.show_hidden = !self.show_hidden;
+            self.refresh();
+        }
+        if ctrl_n {
+            self.new_folder_open = true;
+            self.focus_new_folder = true;
+        }
+        if refresh {
+            self.refresh();
+        }
+        if alt_left {
+            self.go_back();
+        }
+        if alt_right {
+            self.go_forward();
+        }
+        if (alt_up || backspace)
+            && let Some(parent) = self.folder.parent()
+        {
+            self.navigate(parent.to_path_buf());
+        }
+        if up {
+            self.move_selection(-1);
+        }
+        if down {
+            self.move_selection(1);
+        }
+        if home && !self.entries.is_empty() {
+            self.select_index(0, egui::Modifiers::default());
+        }
+        if end && !self.entries.is_empty() {
+            self.select_index(self.entries.len() - 1, egui::Modifiers::default());
+        }
+        if enter {
+            if self.selected.len() == 1
+                && let Some(path) = self.selected.iter().next().cloned()
+                && path.is_dir()
+                && !self.folder_mode()
+            {
+                self.navigate(path);
+            } else {
+                self.choose(ctx);
+            }
+        }
+    }
 }
 
 impl eframe::App for Picker {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        }
-        ui.vertical(|ui| {
+        self.handle_shortcuts(&ctx);
+
+        egui::Panel::top("picker_header").show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.heading(&self.request.title);
                 ui.separator();
-                ui.label("RiceField");
+                ui.small("RiceField");
             });
             ui.horizontal(|ui| {
-                if ui.button("↑").on_hover_text("Parent folder").clicked()
+                if ui
+                    .add_enabled(!self.back.is_empty(), egui::Button::new("←"))
+                    .on_hover_text("Back (Alt+Left)")
+                    .clicked()
+                {
+                    self.go_back();
+                }
+                if ui
+                    .add_enabled(!self.forward.is_empty(), egui::Button::new("→"))
+                    .on_hover_text("Forward (Alt+Right)")
+                    .clicked()
+                {
+                    self.go_forward();
+                }
+                if ui
+                    .button("↑")
+                    .on_hover_text("Parent folder (Alt+Up / Backspace)")
+                    .clicked()
                     && let Some(parent) = self.folder.parent()
                 {
                     self.navigate(parent.to_path_buf());
                 }
-                let response = ui.add(
-                    egui::TextEdit::singleline(&mut self.address).desired_width(f32::INFINITY),
+                let addr = ui.add(
+                    egui::TextEdit::singleline(&mut self.address)
+                        .desired_width((ui.available_width() - 260.0).max(140.0)),
                 );
+                if self.focus_address {
+                    addr.request_focus();
+                    self.focus_address = false;
+                }
                 let go = ui.button("Go").clicked();
                 if go
-                    || (response.lost_focus()
-                        && ui.input(|input| input.key_pressed(egui::Key::Enter)))
+                    || (addr.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)))
                 {
                     let input = PathBuf::from(&self.address);
                     self.navigate(input);
                 }
+                let search = ui.add(
+                    egui::TextEdit::singleline(&mut self.search_query)
+                        .hint_text("Filter… (Ctrl+F)")
+                        .desired_width(140.0),
+                );
+                if self.focus_search {
+                    search.request_focus();
+                    self.focus_search = false;
+                }
+                if search.changed() {
+                    self.refresh();
+                }
+                if ui
+                    .button("+ Folder")
+                    .on_hover_text("Create new folder (Ctrl+N)")
+                    .clicked()
+                {
+                    self.new_folder_open = !self.new_folder_open;
+                    self.focus_new_folder = self.new_folder_open;
+                }
             });
-            ui.horizontal(|ui| {
-                for (name, path) in [
-                    ("Home", std::env::var_os("HOME").map(PathBuf::from)),
-                    (
-                        "Documents",
-                        std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Documents")),
-                    ),
-                    (
-                        "Downloads",
-                        std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Downloads")),
-                    ),
-                    ("Root", Some(PathBuf::from("/"))),
-                ] {
-                    if let Some(path) = path
-                        && path.is_dir()
-                        && ui.button(name).clicked()
-                    {
-                        self.navigate(path);
+            if self.new_folder_open {
+                ui.horizontal(|ui| {
+                    ui.label("New folder:");
+                    let edit = ui.add(
+                        egui::TextEdit::singleline(&mut self.new_folder_name).desired_width(240.0),
+                    );
+                    if self.focus_new_folder {
+                        edit.request_focus();
+                        self.focus_new_folder = false;
                     }
-                }
-                ui.separator();
-                if ui.checkbox(&mut self.show_hidden, "Hidden files").changed() {
-                    self.refresh();
-                }
-                if ui.button("↻").on_hover_text("Refresh").clicked() {
-                    self.refresh();
-                }
-            });
-        });
-        ui.vertical(|ui| {
-            egui::ScrollArea::vertical()
-                .max_height((ui.available_height() - 180.0).max(180.0))
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    for entry in self.entries.clone() {
-                        let marked = self.selected.contains(&entry.path);
-                        let icon = if entry.directory { "📁" } else { "📄" };
-                        let response =
-                            ui.selectable_label(marked, format!("{icon}  {}", entry.name));
-                        if response.double_clicked() {
-                            if entry.directory {
-                                self.navigate(entry.path);
-                            } else {
-                                self.selected.clear();
-                                self.selected.insert(entry.path);
-                                if self.request.mode == "open" && !self.folder_mode() {
-                                    self.choose(&ctx);
-                                }
-                            }
-                            break;
-                        }
-                        if response.clicked() {
-                            if entry.directory && !self.folder_mode() {
-                                self.selected.clear();
-                            } else if self.request.multiple
-                                && ui.input(|input| input.modifiers.ctrl)
-                            {
-                                if !self.selected.remove(&entry.path) {
-                                    self.selected.insert(entry.path);
-                                }
-                            } else {
-                                self.selected.clear();
-                                self.selected.insert(entry.path.clone());
-                                if self.request.mode == "save" && !entry.directory {
-                                    self.file_name = entry.name;
-                                    self.overwrite_pending = None;
-                                }
-                            }
-                        }
+                    let create_clicked = ui.button("Create").clicked();
+                    let enter =
+                        edit.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                    if (create_clicked || enter)
+                        && let Err(error) = self.create_new_folder()
+                    {
+                        self.message = error;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        self.new_folder_open = false;
+                        self.new_folder_name.clear();
                     }
                 });
+            }
+            ui.horizontal(|ui| {
+                if ui
+                    .checkbox(&mut self.show_hidden, "Hidden files (Ctrl+H)")
+                    .changed()
+                {
+                    self.refresh();
+                }
+                if ui.button("↻ Refresh").clicked() {
+                    self.refresh();
+                }
+                ui.separator();
+                ui.small(format!("{} items", self.entries.len()));
+            });
         });
-        ui.vertical(|ui| {
+
+        egui::Panel::bottom("picker_footer").show(ui, |ui| {
             if self.request.mode == "save" {
                 ui.horizontal(|ui| {
                     ui.label("Filename:");
-                    if ui.text_edit_singleline(&mut self.file_name).changed() {
+                    let edit = ui.add(
+                        egui::TextEdit::singleline(&mut self.file_name)
+                            .desired_width(f32::INFINITY),
+                    );
+                    if edit.changed() {
                         self.overwrite_pending = None;
+                    }
+                    if edit.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
+                        self.choose(&ctx);
                     }
                 });
             }
@@ -588,6 +874,144 @@ impl eframe::App for Picker {
                 }
             });
         });
+
+        egui::Panel::left("picker_places")
+            .resizable(true)
+            .default_size(175.0)
+            .min_size(130.0)
+            .max_size(280.0)
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.strong("Places");
+                    for (name, path) in self.places.clone() {
+                        if ui.selectable_label(self.folder == path, name).clicked() {
+                            self.navigate(path);
+                        }
+                    }
+                    if !self.bookmarks.is_empty() {
+                        ui.separator();
+                        ui.strong("Bookmarks");
+                        for path in self.bookmarks.clone() {
+                            let label = path
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| path.display().to_string());
+                            if ui.selectable_label(self.folder == path, label).clicked() {
+                                self.navigate(path);
+                            }
+                        }
+                    }
+                    let extra_volumes: Vec<_> = self
+                        .volumes
+                        .iter()
+                        .filter(|vol| vol.path != Path::new("/"))
+                        .cloned()
+                        .collect();
+                    if !extra_volumes.is_empty() {
+                        ui.separator();
+                        ui.strong("Volumes");
+                        for vol in extra_volumes {
+                            let label = vol
+                                .path
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| vol.path.display().to_string());
+                            if ui
+                                .selectable_label(self.folder == vol.path, label)
+                                .clicked()
+                            {
+                                self.navigate(vol.path);
+                            }
+                        }
+                    }
+                });
+            });
+
+        egui::CentralPanel::default().show(ui, |ui| {
+            let mut resort = false;
+            ui.horizontal(|ui| {
+                for (kind, label, width) in [
+                    (
+                        SortBy::Name,
+                        "Name",
+                        (ui.available_width() - 190.0).max(160.0),
+                    ),
+                    (SortBy::Size, "Size", 80.0),
+                    (SortBy::Modified, "Modified", 90.0),
+                ] {
+                    let arrow = if self.sort_by == kind {
+                        if self.sort_desc { " ▼" } else { " ▲" }
+                    } else {
+                        ""
+                    };
+                    if ui
+                        .add_sized(
+                            [width, 20.0],
+                            egui::Button::new(format!("{label}{arrow}")).frame(false),
+                        )
+                        .clicked()
+                    {
+                        if self.sort_by == kind {
+                            self.sort_desc = !self.sort_desc;
+                        } else {
+                            self.sort_by = kind;
+                            self.sort_desc = false;
+                        }
+                        resort = true;
+                    }
+                }
+            });
+            if resort {
+                self.sort_entries();
+            }
+            ui.separator();
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    let name_width = (ui.available_width() - 190.0).max(160.0);
+                    let entries = self.entries.clone();
+                    for (idx, entry) in entries.into_iter().enumerate() {
+                        let marked = self.selected.contains(&entry.path);
+                        let icon = if entry.directory { "📁" } else { "📄" };
+                        let size_text = if entry.directory {
+                            "—".to_owned()
+                        } else {
+                            filesystem::human_size(entry.size)
+                        };
+                        let mod_text = filesystem::age(entry.modified);
+                        let response = ui
+                            .horizontal(|ui| {
+                                let label = ui.add_sized(
+                                    [name_width, 22.0],
+                                    egui::Button::selectable(
+                                        marked,
+                                        format!("{icon}  {}", entry.name),
+                                    ),
+                                );
+                                ui.add_sized([80.0, 22.0], egui::Label::new(size_text));
+                                ui.add_sized([90.0, 22.0], egui::Label::new(mod_text));
+                                label
+                            })
+                            .inner;
+                        if response.double_clicked() {
+                            if entry.directory {
+                                self.navigate(entry.path);
+                            } else {
+                                self.selected.clear();
+                                self.selected.insert(entry.path);
+                                if self.request.mode == "open" && !self.folder_mode() {
+                                    self.choose(&ctx);
+                                }
+                            }
+                            break;
+                        }
+                        if response.clicked() {
+                            let modifiers = ui.input(|input| input.modifiers);
+                            self.select_index(idx, modifiers);
+                        }
+                    }
+                });
+        });
     }
 }
 
@@ -613,19 +1037,26 @@ pub fn run() -> eframe::Result {
         eprintln!("ricefield picker: {error}");
         std::process::exit(2);
     }
+    let user_config = config::Config::load();
+    let theme = Theme::builtin(&user_config.theme).or_else(|| Theme::builtin("win7"));
+    let bookmarks = user_config.bookmarks;
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Glow,
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([840.0, 620.0])
-            .with_min_inner_size([600.0, 380.0]),
+            .with_inner_size([900.0, 640.0])
+            .with_min_inner_size([640.0, 420.0]),
         ..Default::default()
     };
     eframe::run_native(
         "RiceField • File Picker",
         options,
         Box::new(move |creation| {
-            creation.egui_ctx.set_visuals(egui::Visuals::dark());
-            Ok(Box::new(Picker::new(request)))
+            if let Some(theme) = theme {
+                theme.apply(&creation.egui_ctx);
+            } else {
+                creation.egui_ctx.set_visuals(egui::Visuals::dark());
+            }
+            Ok(Box::new(Picker::new(request, bookmarks)))
         }),
     )
 }
@@ -656,16 +1087,63 @@ mod tests {
     }
 
     #[test]
-    fn filters_match_globs_and_do_not_match_other_files() {
+    fn filters_match_globs_case_insensitively_and_reject_other_files() {
         assert!(wildcard("*.docx", "report.docx"));
+        assert!(wildcard("*.png", "IMG_001.PNG"));
         assert!(!wildcard("*.docx", "report.txt"));
         assert!(matches_filter(
-            "a.txt",
+            "Notes.TXT",
             &Filter {
                 name: "Text".into(),
                 rules: vec![(0, "*.txt".into())],
             }
         ));
+    }
+
+    #[test]
+    fn empty_initial_folder_defaults_to_home_and_new_folder_never_overwrites() {
+        let fallback = initial_folder("");
+        if let Some(home) = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_dir())
+        {
+            assert_eq!(fallback, home);
+        }
+
+        let dir =
+            std::env::temp_dir().join(format!("ricefield-picker-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let req = Request {
+            mode: "save".into(),
+            title: "Save".into(),
+            accept_label: String::new(),
+            multiple: false,
+            directory: false,
+            folder: file_uri(&dir).unwrap(),
+            current_name: "out.txt".into(),
+            files: vec![],
+            filters: vec![],
+            selected_filter: None,
+            choices: vec![],
+        };
+        let mut picker = Picker::new(req, Vec::new());
+        picker.new_folder_name = "sub".into();
+        picker.create_new_folder().unwrap();
+        assert_eq!(picker.folder, dir.join("sub"));
+
+        // Creating an already-existing folder fails closed.
+        picker.navigate(dir.clone());
+        picker.new_folder_name = "sub".into();
+        assert!(picker.create_new_folder().is_err());
+
+        // Overwrite requires explicit second confirmation.
+        std::fs::write(dir.join("out.txt"), b"keep").unwrap();
+        assert!(picker.build_reply().is_err());
+        assert_eq!(picker.overwrite_pending, Some(dir.join("out.txt")));
+        assert!(picker.build_reply().is_ok());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
