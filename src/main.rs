@@ -44,6 +44,7 @@ mod trash_view;
 mod udisks2;
 mod volume;
 mod win10;
+mod xdnd;
 
 use std::{env, ffi::OsString, path::PathBuf};
 

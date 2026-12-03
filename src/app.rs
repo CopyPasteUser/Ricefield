@@ -1803,6 +1803,7 @@ pub struct Explorer {
     tree_expanded: BTreeSet<PathBuf>,
     drag_files: Option<DragFiles>,
     external_drag: Option<crate::external_drag::DragSession>,
+    native_drag: Option<(Vec<PathBuf>, Receiver<crate::xdnd::NativeDragOutcome>)>,
     marquee: Option<MarqueeSelection>,
     drop_areas: Vec<DropArea>,
     drop_targets_active: bool,
@@ -2101,6 +2102,7 @@ impl Explorer {
             tree_expanded: BTreeSet::new(),
             drag_files: None,
             external_drag: None,
+            native_drag: None,
             marquee: None,
             drop_areas: Vec::new(),
             drop_targets_active: false,
@@ -2780,9 +2782,14 @@ impl Explorer {
             )
         });
         let left_window = !focused || pos.is_some_and(|p| !viewport.shrink(4.0).contains(p));
-        if left_window && self.external_drag.is_none() {
+        if left_window && self.external_drag.is_none() && self.native_drag.is_none() {
             if let Some(source) = self.drag_files.take() {
-                self.start_external_drag_paths(&source.paths);
+                if crate::xdnd::is_x11_session_available() && !source.paths.is_empty() {
+                    let rx = crate::xdnd::start_native_drag(source.paths.clone());
+                    self.native_drag = Some((source.paths, rx));
+                } else {
+                    self.start_external_drag_paths(&source.paths);
+                }
             }
             return;
         }
@@ -4377,6 +4384,25 @@ impl Explorer {
     }
 
     fn poll_background(&mut self, context: &egui::Context) {
+        let native_outcome = self.native_drag.as_ref().map(|(_, rx)| rx.try_recv());
+        if let Some(result) = native_outcome {
+            match result {
+                Ok(crate::xdnd::NativeDragOutcome::Dropped) => {
+                    self.native_drag = None;
+                    self.status = Some(("Dropped into target application".into(), false));
+                }
+                Ok(crate::xdnd::NativeDragOutcome::Cancelled)
+                | Err(mpsc::TryRecvError::Disconnected) => {
+                    self.native_drag = None;
+                }
+                Ok(crate::xdnd::NativeDragOutcome::Unavailable(_)) => {
+                    if let Some((paths, _)) = self.native_drag.take() {
+                        self.start_external_drag_paths(&paths);
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
         let drag_result = self
             .external_drag
             .as_ref()
