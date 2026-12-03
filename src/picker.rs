@@ -249,15 +249,17 @@ struct Picker {
     new_folder_open: bool,
     new_folder_name: String,
     focus_address: bool,
+    editing_address: bool,
     focus_search: bool,
     focus_new_folder: bool,
+    theme: Theme,
     preview_path: Option<PathBuf>,
     preview_texture: Option<egui::TextureHandle>,
     preview_dimensions: Option<(u32, u32)>,
 }
 
 impl Picker {
-    fn new(request: Request, bookmarks: Vec<PathBuf>) -> Self {
+    fn new(request: Request, bookmarks: Vec<PathBuf>, theme: Theme) -> Self {
         let folder = initial_folder(&request.folder);
         let current_filter = request
             .selected_filter
@@ -301,8 +303,10 @@ impl Picker {
             new_folder_open: false,
             new_folder_name: String::new(),
             focus_address: false,
+            editing_address: false,
             focus_search: false,
             focus_new_folder: false,
+            theme,
             preview_path: None,
             preview_texture: None,
             preview_dimensions: None,
@@ -683,12 +687,16 @@ impl Picker {
             if self.new_folder_open {
                 self.new_folder_open = false;
                 self.new_folder_name.clear();
+            } else if self.editing_address {
+                self.editing_address = false;
+                self.address = self.folder.to_string_lossy().into_owned();
             } else {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             return;
         }
         if ctrl_l {
+            self.editing_address = true;
             self.focus_address = true;
         }
         if ctrl_f {
@@ -742,218 +750,615 @@ impl Picker {
     }
 }
 
+#[derive(Clone, Copy)]
+enum PickerSidebarIcon {
+    Home,
+    Folder,
+    Bookmark,
+    Drive,
+}
+
+fn picker_sidebar_row(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    label: &str,
+    active: bool,
+    icon: PickerSidebarIcon,
+) -> egui::Response {
+    let radius = theme.metrics.rounding.clamp(4, 10);
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width().max(80.0), 28.0),
+        egui::Sense::click(),
+    );
+    let p = ui.painter().with_clip_rect(rect);
+    if active || response.hovered() || response.has_focus() {
+        p.rect_filled(
+            rect.shrink(1.0),
+            radius,
+            if active {
+                theme.palette.selection()
+            } else {
+                theme.palette.panel()
+            },
+        );
+    }
+    if active {
+        p.rect_filled(
+            egui::Rect::from_min_max(
+                egui::pos2(rect.left() + 2.0, rect.top() + 5.0),
+                egui::pos2(rect.left() + 5.0, rect.bottom() - 5.0),
+            ),
+            2,
+            theme.palette.accent(),
+        );
+    }
+    let c = egui::pos2(rect.left() + 19.0, rect.center().y);
+    let ink = if active {
+        theme.palette.accent()
+    } else {
+        theme.palette.muted()
+    };
+    match icon {
+        PickerSidebarIcon::Home => {
+            p.add(egui::Shape::convex_polygon(
+                vec![
+                    c + egui::vec2(-6.5, -0.5),
+                    c + egui::vec2(0.0, -6.5),
+                    c + egui::vec2(6.5, -0.5),
+                ],
+                ink,
+                egui::Stroke::NONE,
+            ));
+            p.rect_filled(
+                egui::Rect::from_min_max(c + egui::vec2(-4.5, -0.5), c + egui::vec2(4.5, 6.0)),
+                1,
+                ink,
+            );
+        }
+        PickerSidebarIcon::Folder => {
+            p.rect_filled(
+                egui::Rect::from_min_max(c + egui::vec2(-6.5, -4.5), c + egui::vec2(-1.0, -2.0)),
+                1,
+                ink,
+            );
+            p.rect_filled(
+                egui::Rect::from_min_max(c + egui::vec2(-6.5, -2.2), c + egui::vec2(6.5, 5.5)),
+                2,
+                ink,
+            );
+        }
+        PickerSidebarIcon::Bookmark => {
+            p.circle_filled(c, 5.0, egui::Color32::from_rgb(232, 178, 52));
+            p.circle_filled(c, 2.0, egui::Color32::WHITE);
+        }
+        PickerSidebarIcon::Drive => {
+            p.rect_stroke(
+                egui::Rect::from_min_max(c + egui::vec2(-6.5, -4.0), c + egui::vec2(6.5, 4.5)),
+                2,
+                egui::Stroke::new(1.5, ink),
+                egui::StrokeKind::Inside,
+            );
+            p.circle_filled(c + egui::vec2(3.2, 1.5), 1.3, ink);
+        }
+    }
+    p.text(
+        egui::pos2(rect.left() + 33.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        egui::FontId::proportional(12.5),
+        if active {
+            theme.palette.text()
+        } else {
+            theme.palette.text().gamma_multiply(0.92)
+        },
+    );
+    response.on_hover_text(label)
+}
+
+fn paint_picker_entry_icon(p: &egui::Painter, c: egui::Pos2, directory: bool, name: &str) {
+    if directory {
+        p.rect_filled(
+            egui::Rect::from_min_max(c + egui::vec2(-7.5, -5.5), c + egui::vec2(-1.0, -2.5)),
+            1,
+            egui::Color32::from_rgb(220, 168, 52),
+        );
+        p.rect_filled(
+            egui::Rect::from_min_max(c + egui::vec2(-7.5, -3.0), c + egui::vec2(7.5, 6.0)),
+            2,
+            egui::Color32::from_rgb(245, 198, 76),
+        );
+        return;
+    }
+    let ext = Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    let accent = match ext.as_str() {
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "svg" => {
+            egui::Color32::from_rgb(56, 168, 108)
+        }
+        "mp4" | "mkv" | "webm" | "mov" | "avi" | "mp3" | "flac" | "ogg" | "wav" => {
+            egui::Color32::from_rgb(138, 92, 206)
+        }
+        "zip" | "tar" | "gz" | "xz" | "zst" | "7z" | "rar" => egui::Color32::from_rgb(212, 128, 42),
+        "pdf" => egui::Color32::from_rgb(204, 62, 62),
+        "rs" | "py" | "js" | "ts" | "c" | "cpp" | "h" | "json" | "toml" | "yaml" | "sh" | "md" => {
+            egui::Color32::from_rgb(52, 128, 212)
+        }
+        _ => egui::Color32::from_rgb(122, 134, 150),
+    };
+    let doc = egui::Rect::from_min_max(c + egui::vec2(-5.8, -7.0), c + egui::vec2(5.8, 7.0));
+    p.rect_filled(doc, 1.5, egui::Color32::WHITE);
+    p.rect_stroke(
+        doc,
+        1.5,
+        egui::Stroke::new(1.1, accent),
+        egui::StrokeKind::Inside,
+    );
+    p.rect_filled(
+        egui::Rect::from_min_max(doc.left_top(), egui::pos2(doc.right(), doc.top() + 3.2)),
+        1.0,
+        accent,
+    );
+    p.line_segment(
+        [c + egui::vec2(-3.0, 0.5), c + egui::vec2(3.0, 0.5)],
+        egui::Stroke::new(1.0, accent.gamma_multiply(0.65)),
+    );
+    p.line_segment(
+        [c + egui::vec2(-3.0, 3.5), c + egui::vec2(2.0, 3.5)],
+        egui::Stroke::new(1.0, accent.gamma_multiply(0.65)),
+    );
+}
+
 impl eframe::App for Picker {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.handle_shortcuts(&ctx);
+        let theme = self.theme.clone();
+        let radius = theme.metrics.rounding.clamp(4, 10);
 
-        egui::Panel::top("picker_header").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.heading(&self.request.title);
-                ui.separator();
-                ui.small("RiceField");
-            });
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(!self.back.is_empty(), egui::Button::new("←"))
-                    .on_hover_text("Back (Alt+Left)")
-                    .clicked()
-                {
-                    self.go_back();
-                }
-                if ui
-                    .add_enabled(!self.forward.is_empty(), egui::Button::new("→"))
-                    .on_hover_text("Forward (Alt+Right)")
-                    .clicked()
-                {
-                    self.go_forward();
-                }
-                if ui
-                    .button("↑")
-                    .on_hover_text("Parent folder (Alt+Up / Backspace)")
-                    .clicked()
-                    && let Some(parent) = self.folder.parent()
-                {
-                    self.navigate(parent.to_path_buf());
-                }
-                let addr = ui.add(
-                    egui::TextEdit::singleline(&mut self.address)
-                        .desired_width((ui.available_width() - 260.0).max(140.0)),
-                );
-                if self.focus_address {
-                    addr.request_focus();
-                    self.focus_address = false;
-                }
-                let go = ui.button("Go").clicked();
-                if go
-                    || (addr.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)))
-                {
-                    let input = PathBuf::from(&self.address);
-                    self.navigate(input);
-                }
-                let search = ui.add(
-                    egui::TextEdit::singleline(&mut self.search_query)
-                        .hint_text("Filter… (Ctrl+F)")
-                        .desired_width(140.0),
-                );
-                if self.focus_search {
-                    search.request_focus();
-                    self.focus_search = false;
-                }
-                if search.changed() {
-                    self.refresh();
-                }
-                if ui
-                    .button("+ Folder")
-                    .on_hover_text("Create new folder (Ctrl+N)")
-                    .clicked()
-                {
-                    self.new_folder_open = !self.new_folder_open;
-                    self.focus_new_folder = self.new_folder_open;
-                }
-            });
-            if self.new_folder_open {
+        egui::Panel::top("picker_header")
+            .frame(
+                egui::Frame::new()
+                    .fill(theme.palette.chrome())
+                    .inner_margin(egui::Margin::symmetric(12, 9)),
+            )
+            .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label("New folder:");
-                    let edit = ui.add(
-                        egui::TextEdit::singleline(&mut self.new_folder_name).desired_width(240.0),
+                    ui.label(
+                        egui::RichText::new(&self.request.title)
+                            .size(15.5)
+                            .strong()
+                            .color(theme.palette.text()),
                     );
-                    if self.focus_new_folder {
-                        edit.request_focus();
-                        self.focus_new_folder = false;
-                    }
-                    let create_clicked = ui.button("Create").clicked();
-                    let enter =
-                        edit.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-                    if (create_clicked || enter)
-                        && let Err(error) = self.create_new_folder()
-                    {
-                        self.message = error;
-                    }
-                    if ui.button("Cancel").clicked() {
-                        self.new_folder_open = false;
-                        self.new_folder_name.clear();
-                    }
-                });
-            }
-            ui.horizontal(|ui| {
-                if ui
-                    .checkbox(&mut self.show_hidden, "Hidden files (Ctrl+H)")
-                    .changed()
-                {
-                    self.refresh();
-                }
-                if ui.button("↻ Refresh").clicked() {
-                    self.refresh();
-                }
-                ui.separator();
-                ui.small(format!("{} items", self.entries.len()));
-            });
-        });
-
-        egui::Panel::bottom("picker_footer").show(ui, |ui| {
-            if self.request.mode == "save" {
-                ui.horizontal(|ui| {
-                    ui.label("Filename:");
-                    let edit = ui.add(
-                        egui::TextEdit::singleline(&mut self.file_name)
-                            .desired_width(f32::INFINITY),
-                    );
-                    if edit.changed() {
-                        self.overwrite_pending = None;
-                    }
-                    if edit.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
-                        self.choose(&ctx);
-                    }
-                });
-            }
-            if !self.request.filters.is_empty() {
-                let mut next = self.current_filter;
-                egui::ComboBox::from_label("File type")
-                    .selected_text(&self.request.filters[next].name)
-                    .show_ui(ui, |ui| {
-                        for (idx, filter) in self.request.filters.iter().enumerate() {
-                            ui.selectable_value(&mut next, idx, &filter.name);
+                    let mode_badge = if self.folder_mode() {
+                        "Folder"
+                    } else if self.request.mode == "save" {
+                        "Save"
+                    } else if self.request.multiple {
+                        "Multiple files"
+                    } else {
+                        "Open"
+                    };
+                    egui::Frame::new()
+                        .fill(theme.palette.selection())
+                        .corner_radius(10)
+                        .inner_margin(egui::Margin::symmetric(7, 2))
+                        .show(ui, |ui| {
+                            ui.label(
+                                egui::RichText::new(mode_badge)
+                                    .size(10.5)
+                                    .strong()
+                                    .color(theme.palette.accent()),
+                            );
+                        });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .add(
+                                egui::Button::new("↻")
+                                    .min_size(egui::vec2(28.0, 24.0))
+                                    .corner_radius(radius),
+                            )
+                            .on_hover_text("Refresh (F5)")
+                            .clicked()
+                        {
+                            self.refresh();
+                        }
+                        if ui
+                            .add(
+                                egui::Button::new("Hidden")
+                                    .selected(self.show_hidden)
+                                    .min_size(egui::vec2(56.0, 24.0))
+                                    .corner_radius(radius),
+                            )
+                            .on_hover_text("Show hidden files (Ctrl+H)")
+                            .clicked()
+                        {
+                            self.show_hidden = !self.show_hidden;
+                            self.refresh();
+                        }
+                        if ui
+                            .add(
+                                egui::Button::new("+ New folder")
+                                    .min_size(egui::vec2(88.0, 24.0))
+                                    .corner_radius(radius),
+                            )
+                            .on_hover_text("Create new folder (Ctrl+N)")
+                            .clicked()
+                        {
+                            self.new_folder_open = !self.new_folder_open;
+                            self.focus_new_folder = self.new_folder_open;
                         }
                     });
-                if next != self.current_filter {
-                    self.current_filter = next;
-                    self.selected.clear();
-                    self.refresh();
-                }
-            }
-            for (idx, choice) in self.request.choices.iter().enumerate() {
-                if choice.options.is_empty() {
-                    let mut selected = self.choice_values[idx] == "true";
-                    if ui.checkbox(&mut selected, &choice.label).changed() {
-                        self.choice_values[idx] = selected.to_string();
-                    }
-                } else {
-                    egui::ComboBox::from_label(&choice.label)
-                        .selected_text(
-                            choice
-                                .options
-                                .iter()
-                                .find(|(value, _)| value == &self.choice_values[idx])
-                                .map(|(_, label)| label.as_str())
-                                .unwrap_or("Choose"),
+                });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    if ui
+                        .add_enabled(
+                            !self.back.is_empty(),
+                            egui::Button::new("‹")
+                                .min_size(egui::vec2(28.0, 26.0))
+                                .corner_radius(radius),
                         )
-                        .show_ui(ui, |ui| {
-                            for (value, label) in &choice.options {
-                                ui.selectable_value(
-                                    &mut self.choice_values[idx],
-                                    value.clone(),
-                                    label,
+                        .on_hover_text("Back (Alt+Left)")
+                        .clicked()
+                    {
+                        self.go_back();
+                    }
+                    if ui
+                        .add_enabled(
+                            !self.forward.is_empty(),
+                            egui::Button::new("›")
+                                .min_size(egui::vec2(28.0, 26.0))
+                                .corner_radius(radius),
+                        )
+                        .on_hover_text("Forward (Alt+Right)")
+                        .clicked()
+                    {
+                        self.go_forward();
+                    }
+                    if ui
+                        .add(
+                            egui::Button::new("↑")
+                                .min_size(egui::vec2(28.0, 26.0))
+                                .corner_radius(radius),
+                        )
+                        .on_hover_text("Parent folder (Alt+Up / Backspace)")
+                        .clicked()
+                        && let Some(parent) = self.folder.parent()
+                    {
+                        self.navigate(parent.to_path_buf());
+                    }
+
+                    let search_w = 170.0;
+                    let bar_w = (ui.available_width() - search_w - 14.0).max(150.0);
+                    if self.editing_address {
+                        let addr = ui.add(
+                            egui::TextEdit::singleline(&mut self.address)
+                                .desired_width((bar_w - 42.0).max(110.0)),
+                        );
+                        if self.focus_address {
+                            addr.request_focus();
+                            self.focus_address = false;
+                        }
+                        let go = ui.button("Go").clicked();
+                        if go
+                            || (addr.lost_focus()
+                                && ui.input(|input| input.key_pressed(egui::Key::Enter)))
+                        {
+                            let input = PathBuf::from(&self.address);
+                            self.editing_address = false;
+                            self.navigate(input);
+                        }
+                    } else {
+                        let mut navigate_crumb: Option<PathBuf> = None;
+                        egui::Frame::new()
+                            .fill(theme.palette.panel())
+                            .stroke(egui::Stroke::new(1.0, theme.palette.border()))
+                            .corner_radius(radius)
+                            .inner_margin(egui::Margin::symmetric(6, 2))
+                            .show(ui, |ui| {
+                                ui.set_min_width(bar_w);
+                                ui.set_max_width(bar_w);
+                                ui.set_min_height(22.0);
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 2.0;
+                                    let mut crumbs: Vec<(String, PathBuf)> = Vec::new();
+                                    let mut acc = PathBuf::new();
+                                    for comp in self.folder.components() {
+                                        acc.push(comp.as_os_str());
+                                        let label = match comp {
+                                            std::path::Component::RootDir => "/".to_owned(),
+                                            std::path::Component::Normal(s) => {
+                                                s.to_string_lossy().into_owned()
+                                            }
+                                            _ => continue,
+                                        };
+                                        crumbs.push((label, acc.clone()));
+                                    }
+                                    let start = crumbs.len().saturating_sub(5);
+                                    if start > 0 {
+                                        ui.label(
+                                            egui::RichText::new("…")
+                                                .size(12.0)
+                                                .color(theme.palette.muted()),
+                                        );
+                                    }
+                                    for (i, (label, path)) in crumbs.iter().skip(start).enumerate()
+                                    {
+                                        if i > 0 {
+                                            ui.label(
+                                                egui::RichText::new("›")
+                                                    .size(12.0)
+                                                    .color(theme.palette.muted()),
+                                            );
+                                        }
+                                        let is_last = start + i + 1 == crumbs.len();
+                                        let text = egui::RichText::new(label).size(12.0);
+                                        let text = if is_last { text.strong() } else { text };
+                                        if ui.add(egui::Button::new(text).frame(false)).clicked() {
+                                            navigate_crumb = Some(path.clone());
+                                        }
+                                    }
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        egui::RichText::new("✎")
+                                                            .size(11.5)
+                                                            .color(theme.palette.muted()),
+                                                    )
+                                                    .frame(false),
+                                                )
+                                                .on_hover_text("Edit path (Ctrl+L)")
+                                                .clicked()
+                                            {
+                                                self.editing_address = true;
+                                                self.focus_address = true;
+                                            }
+                                        },
+                                    );
+                                });
+                            });
+                        if let Some(target) = navigate_crumb {
+                            self.navigate(target);
+                        }
+                    }
+
+                    let search = ui.add(
+                        egui::TextEdit::singleline(&mut self.search_query)
+                            .hint_text("Search… (Ctrl+F)")
+                            .desired_width(search_w),
+                    );
+                    if self.focus_search {
+                        search.request_focus();
+                        self.focus_search = false;
+                    }
+                    if search.changed() {
+                        self.refresh();
+                    }
+                });
+                if self.new_folder_open {
+                    ui.add_space(6.0);
+                    egui::Frame::new()
+                        .fill(theme.palette.panel())
+                        .stroke(egui::Stroke::new(1.0, theme.palette.border()))
+                        .corner_radius(radius)
+                        .inner_margin(egui::Margin::symmetric(8, 5))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new("New folder:").strong());
+                                let edit = ui.add(
+                                    egui::TextEdit::singleline(&mut self.new_folder_name)
+                                        .hint_text("Folder name")
+                                        .desired_width(240.0),
                                 );
-                            }
+                                if self.focus_new_folder {
+                                    edit.request_focus();
+                                    self.focus_new_folder = false;
+                                }
+                                let create_clicked = ui.button("Create").clicked();
+                                let enter = edit.lost_focus()
+                                    && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                                if (create_clicked || enter)
+                                    && let Err(error) = self.create_new_folder()
+                                {
+                                    self.message = error;
+                                }
+                                if ui.button("Cancel").clicked() {
+                                    self.new_folder_open = false;
+                                    self.new_folder_name.clear();
+                                }
+                            });
                         });
                 }
-            }
-            if !self.message.is_empty() {
-                ui.colored_label(egui::Color32::LIGHT_RED, &self.message);
-            }
-            ui.separator();
-            ui.horizontal(|ui| {
-                let label = if self.overwrite_pending.is_some() {
-                    "Replace"
-                } else if !self.request.accept_label.is_empty() {
-                    &self.request.accept_label
-                } else if self.request.mode == "open" {
-                    "Open"
-                } else {
-                    "Save"
-                };
-                if ui.button(label).clicked() {
-                    self.choose(&ctx);
-                }
-                if ui.button("Cancel").clicked() {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                }
             });
-        });
+
+        egui::Panel::bottom("picker_footer")
+            .frame(
+                egui::Frame::new()
+                    .fill(theme.palette.chrome())
+                    .stroke(egui::Stroke::new(1.0, theme.palette.border()))
+                    .inner_margin(egui::Margin::symmetric(12, 9)),
+            )
+            .show(ui, |ui| {
+                if self.request.mode == "save" {
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("Filename:").strong());
+                        let edit = ui.add(
+                            egui::TextEdit::singleline(&mut self.file_name)
+                                .hint_text("Enter filename…")
+                                .desired_width(f32::INFINITY),
+                        );
+                        if edit.changed() {
+                            self.overwrite_pending = None;
+                        }
+                        if edit.lost_focus()
+                            && ui.input(|input| input.key_pressed(egui::Key::Enter))
+                        {
+                            self.choose(&ctx);
+                        }
+                    });
+                    ui.add_space(6.0);
+                }
+                if !self.request.choices.is_empty() {
+                    ui.horizontal_wrapped(|ui| {
+                        for (idx, choice) in self.request.choices.iter().enumerate() {
+                            if choice.options.is_empty() {
+                                let mut selected = self.choice_values[idx] == "true";
+                                if ui.checkbox(&mut selected, &choice.label).changed() {
+                                    self.choice_values[idx] = selected.to_string();
+                                }
+                            } else {
+                                egui::ComboBox::from_label(&choice.label)
+                                    .selected_text(
+                                        choice
+                                            .options
+                                            .iter()
+                                            .find(|(value, _)| value == &self.choice_values[idx])
+                                            .map(|(_, label)| label.as_str())
+                                            .unwrap_or("Choose"),
+                                    )
+                                    .show_ui(ui, |ui| {
+                                        for (value, label) in &choice.options {
+                                            ui.selectable_value(
+                                                &mut self.choice_values[idx],
+                                                value.clone(),
+                                                label,
+                                            );
+                                        }
+                                    });
+                            }
+                        }
+                    });
+                    ui.add_space(4.0);
+                }
+                if !self.message.is_empty() {
+                    ui.colored_label(egui::Color32::from_rgb(208, 66, 62), &self.message);
+                    ui.add_space(4.0);
+                }
+                ui.horizontal(|ui| {
+                    if !self.request.filters.is_empty() {
+                        let mut next = self.current_filter;
+                        egui::ComboBox::from_id_salt("picker_file_type")
+                            .selected_text(&self.request.filters[next].name)
+                            .show_ui(ui, |ui| {
+                                for (idx, filter) in self.request.filters.iter().enumerate() {
+                                    ui.selectable_value(&mut next, idx, &filter.name);
+                                }
+                            });
+                        if next != self.current_filter {
+                            self.current_filter = next;
+                            self.selected.clear();
+                            self.refresh();
+                        }
+                        ui.separator();
+                    }
+                    let summary = if self.selected.is_empty() {
+                        format!("{} items", self.entries.len())
+                    } else {
+                        format!(
+                            "{} selected · {} items",
+                            self.selected.len(),
+                            self.entries.len()
+                        )
+                    };
+                    ui.label(
+                        egui::RichText::new(summary)
+                            .size(11.5)
+                            .color(theme.palette.muted()),
+                    );
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let (label, primary_fill) = if self.overwrite_pending.is_some() {
+                            ("Replace", egui::Color32::from_rgb(198, 72, 54))
+                        } else if !self.request.accept_label.is_empty() {
+                            (self.request.accept_label.as_str(), theme.palette.accent())
+                        } else if self.request.mode == "open" {
+                            ("Open", theme.palette.accent())
+                        } else {
+                            ("Save", theme.palette.accent())
+                        };
+                        let accept = egui::Button::new(
+                            egui::RichText::new(label)
+                                .strong()
+                                .color(egui::Color32::WHITE),
+                        )
+                        .fill(primary_fill)
+                        .stroke(egui::Stroke::NONE)
+                        .corner_radius(radius)
+                        .min_size(egui::vec2(86.0, 28.0));
+                        if ui.add(accept).clicked() {
+                            self.choose(&ctx);
+                        }
+                        let cancel = egui::Button::new("Cancel")
+                            .corner_radius(radius)
+                            .min_size(egui::vec2(74.0, 28.0));
+                        if ui.add(cancel).clicked() {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                    });
+                });
+            });
 
         egui::Panel::left("picker_places")
             .resizable(true)
-            .default_size(175.0)
-            .min_size(130.0)
+            .default_size(190.0)
+            .min_size(145.0)
             .max_size(280.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(theme.palette.sidebar())
+                    .stroke(egui::Stroke::new(1.0, theme.palette.border()))
+                    .inner_margin(egui::Margin::symmetric(8, 8)),
+            )
             .show(ui, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    ui.strong("Places");
-                    for (name, path) in self.places.clone() {
-                        if ui.selectable_label(self.folder == path, name).clicked() {
+                    ui.label(
+                        egui::RichText::new("PLACES")
+                            .size(10.5)
+                            .strong()
+                            .color(theme.palette.muted()),
+                    );
+                    ui.add_space(3.0);
+                    for (idx, (name, path)) in self.places.clone().into_iter().enumerate() {
+                        let icon = if idx == 0 {
+                            PickerSidebarIcon::Home
+                        } else {
+                            PickerSidebarIcon::Folder
+                        };
+                        if picker_sidebar_row(ui, &theme, name, self.folder == path, icon).clicked()
+                        {
                             self.navigate(path);
                         }
                     }
                     if !self.bookmarks.is_empty() {
-                        ui.separator();
-                        ui.strong("Bookmarks");
+                        ui.add_space(8.0);
+                        ui.label(
+                            egui::RichText::new("BOOKMARKS")
+                                .size(10.5)
+                                .strong()
+                                .color(theme.palette.muted()),
+                        );
+                        ui.add_space(3.0);
                         for path in self.bookmarks.clone() {
                             let label = path
                                 .file_name()
                                 .map(|n| n.to_string_lossy().into_owned())
                                 .unwrap_or_else(|| path.display().to_string());
-                            if ui.selectable_label(self.folder == path, label).clicked() {
+                            if picker_sidebar_row(
+                                ui,
+                                &theme,
+                                &label,
+                                self.folder == path,
+                                PickerSidebarIcon::Bookmark,
+                            )
+                            .clicked()
+                            {
                                 self.navigate(path);
                             }
                         }
@@ -965,17 +1370,28 @@ impl eframe::App for Picker {
                         .cloned()
                         .collect();
                     if !extra_volumes.is_empty() {
-                        ui.separator();
-                        ui.strong("Volumes");
+                        ui.add_space(8.0);
+                        ui.label(
+                            egui::RichText::new("VOLUMES")
+                                .size(10.5)
+                                .strong()
+                                .color(theme.palette.muted()),
+                        );
+                        ui.add_space(3.0);
                         for vol in extra_volumes {
                             let label = vol
                                 .path
                                 .file_name()
                                 .map(|n| n.to_string_lossy().into_owned())
                                 .unwrap_or_else(|| vol.path.display().to_string());
-                            if ui
-                                .selectable_label(self.folder == vol.path, label)
-                                .clicked()
+                            if picker_sidebar_row(
+                                ui,
+                                &theme,
+                                &label,
+                                self.folder == vol.path,
+                                PickerSidebarIcon::Drive,
+                            )
+                            .clicked()
                             {
                                 self.navigate(vol.path);
                             }
@@ -1000,106 +1416,204 @@ impl eframe::App for Picker {
                 .unwrap_or_default();
             egui::Panel::right("picker_preview")
                 .resizable(false)
-                .default_size(230.0)
+                .default_size(235.0)
+                .frame(
+                    egui::Frame::new()
+                        .fill(theme.palette.sidebar())
+                        .stroke(egui::Stroke::new(1.0, theme.palette.border()))
+                        .inner_margin(egui::Margin::same(10)),
+                )
                 .show(ui, |ui| {
                     ui.vertical_centered(|ui| {
-                        ui.strong("Preview");
-                        ui.add_space(6.0);
-                        ui.image(egui::load::SizedTexture::new(texture.id(), display_size));
-                        ui.add_space(6.0);
-                        ui.small(name);
+                        ui.label(
+                            egui::RichText::new("PREVIEW")
+                                .size(10.5)
+                                .strong()
+                                .color(theme.palette.muted()),
+                        );
+                        ui.add_space(8.0);
+                        egui::Frame::new()
+                            .fill(theme.palette.panel())
+                            .stroke(egui::Stroke::new(1.0, theme.palette.border()))
+                            .corner_radius(radius)
+                            .inner_margin(egui::Margin::same(6))
+                            .show(ui, |ui| {
+                                ui.image(egui::load::SizedTexture::new(texture.id(), display_size));
+                            });
+                        ui.add_space(8.0);
+                        ui.label(
+                            egui::RichText::new(name)
+                                .strong()
+                                .size(12.5)
+                                .color(theme.palette.text()),
+                        );
                         if let Some((w, h)) = dims {
-                            ui.small(format!("{w} × {h} px"));
+                            ui.label(
+                                egui::RichText::new(format!("{w} × {h} px"))
+                                    .size(11.0)
+                                    .color(theme.palette.muted()),
+                            );
                         }
                     });
                 });
         }
 
-        egui::CentralPanel::default().show(ui, |ui| {
-            let mut resort = false;
-            ui.horizontal(|ui| {
-                for (kind, label, width) in [
-                    (
-                        SortBy::Name,
-                        "Name",
-                        (ui.available_width() - 190.0).max(160.0),
-                    ),
-                    (SortBy::Size, "Size", 80.0),
-                    (SortBy::Modified, "Modified", 90.0),
-                ] {
-                    let arrow = if self.sort_by == kind {
-                        if self.sort_desc { " ▼" } else { " ▲" }
-                    } else {
-                        ""
-                    };
-                    if ui
-                        .add_sized(
-                            [width, 20.0],
-                            egui::Button::new(format!("{label}{arrow}")).frame(false),
-                        )
-                        .clicked()
-                    {
-                        if self.sort_by == kind {
-                            self.sort_desc = !self.sort_desc;
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(theme.palette.panel())
+                    .inner_margin(egui::Margin::symmetric(8, 6)),
+            )
+            .show(ui, |ui| {
+                let mut resort = false;
+                let total_w = ui.available_width();
+                let size_w = 84.0;
+                let mod_w = 96.0;
+                let name_w = (total_w - size_w - mod_w - 16.0).max(160.0);
+                ui.horizontal(|ui| {
+                    for (kind, label, width) in [
+                        (SortBy::Name, "Name", name_w),
+                        (SortBy::Size, "Size", size_w),
+                        (SortBy::Modified, "Modified", mod_w),
+                    ] {
+                        let arrow = if self.sort_by == kind {
+                            if self.sort_desc { " ▼" } else { " ▲" }
                         } else {
-                            self.sort_by = kind;
-                            self.sort_desc = false;
-                        }
-                        resort = true;
-                    }
-                }
-            });
-            if resort {
-                self.sort_entries();
-            }
-            ui.separator();
-            egui::ScrollArea::vertical()
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    let name_width = (ui.available_width() - 190.0).max(160.0);
-                    let entries = self.entries.clone();
-                    for (idx, entry) in entries.into_iter().enumerate() {
-                        let marked = self.selected.contains(&entry.path);
-                        let icon = if entry.directory { "📁" } else { "📄" };
-                        let size_text = if entry.directory {
-                            "—".to_owned()
-                        } else {
-                            filesystem::human_size(entry.size)
+                            ""
                         };
-                        let mod_text = filesystem::age(entry.modified);
-                        let response = ui
-                            .horizontal(|ui| {
-                                let label = ui.add_sized(
-                                    [name_width, 22.0],
-                                    egui::Button::selectable(
-                                        marked,
-                                        format!("{icon}  {}", entry.name),
-                                    ),
-                                );
-                                ui.add_sized([80.0, 22.0], egui::Label::new(size_text));
-                                ui.add_sized([90.0, 22.0], egui::Label::new(mod_text));
-                                label
-                            })
-                            .inner;
-                        if response.double_clicked() {
-                            if entry.directory {
-                                self.navigate(entry.path);
+                        if ui
+                            .add_sized(
+                                [width, 22.0],
+                                egui::Button::new(
+                                    egui::RichText::new(format!("{label}{arrow}"))
+                                        .size(11.5)
+                                        .strong()
+                                        .color(theme.palette.muted()),
+                                )
+                                .frame(false),
+                            )
+                            .clicked()
+                        {
+                            if self.sort_by == kind {
+                                self.sort_desc = !self.sort_desc;
                             } else {
-                                self.selected.clear();
-                                self.selected.insert(entry.path);
-                                if self.request.mode == "open" && !self.folder_mode() {
-                                    self.choose(&ctx);
-                                }
+                                self.sort_by = kind;
+                                self.sort_desc = false;
                             }
-                            break;
-                        }
-                        if response.clicked() {
-                            let modifiers = ui.input(|input| input.modifiers);
-                            self.select_index(idx, modifiers);
+                            resort = true;
                         }
                     }
                 });
-        });
+                if resort {
+                    self.sort_entries();
+                }
+                ui.separator();
+                if self.entries.is_empty() {
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(48.0);
+                        ui.label(
+                            egui::RichText::new(if self.search_query.is_empty() {
+                                "This folder is empty"
+                            } else {
+                                "No files match your filter"
+                            })
+                            .size(14.0)
+                            .color(theme.palette.muted()),
+                        );
+                    });
+                } else {
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            let row_w = ui.available_width().max(320.0);
+                            let entries = self.entries.clone();
+                            for (idx, entry) in entries.into_iter().enumerate() {
+                                let marked = self.selected.contains(&entry.path);
+                                let size_text = if entry.directory {
+                                    "—".to_owned()
+                                } else {
+                                    filesystem::human_size(entry.size)
+                                };
+                                let mod_text = filesystem::age(entry.modified);
+                                let (rect, response) = ui.allocate_exact_size(
+                                    egui::vec2(row_w, 26.0),
+                                    egui::Sense::click(),
+                                );
+                                let p = ui.painter().with_clip_rect(rect);
+                                if marked {
+                                    p.rect_filled(
+                                        rect.shrink(0.5),
+                                        radius.min(6),
+                                        theme.palette.selection(),
+                                    );
+                                    p.rect_filled(
+                                        egui::Rect::from_min_max(
+                                            egui::pos2(rect.left() + 1.0, rect.top() + 3.0),
+                                            egui::pos2(rect.left() + 4.0, rect.bottom() - 3.0),
+                                        ),
+                                        2,
+                                        theme.palette.accent(),
+                                    );
+                                } else if response.hovered() {
+                                    p.rect_filled(
+                                        rect.shrink(0.5),
+                                        radius.min(6),
+                                        theme.palette.chrome().gamma_multiply(0.85),
+                                    );
+                                } else if idx % 2 == 1 {
+                                    p.rect_filled(
+                                        rect,
+                                        0,
+                                        egui::Color32::from_rgba_unmultiplied(128, 128, 128, 12),
+                                    );
+                                }
+                                paint_picker_entry_icon(
+                                    &p,
+                                    egui::pos2(rect.left() + 18.0, rect.center().y),
+                                    entry.directory,
+                                    &entry.name,
+                                );
+                                p.text(
+                                    egui::pos2(rect.left() + 34.0, rect.center().y),
+                                    egui::Align2::LEFT_CENTER,
+                                    &entry.name,
+                                    egui::FontId::proportional(12.5),
+                                    theme.palette.text(),
+                                );
+                                p.text(
+                                    egui::pos2(rect.right() - mod_w - 14.0, rect.center().y),
+                                    egui::Align2::RIGHT_CENTER,
+                                    size_text,
+                                    egui::FontId::proportional(11.5),
+                                    theme.palette.muted(),
+                                );
+                                p.text(
+                                    egui::pos2(rect.right() - 10.0, rect.center().y),
+                                    egui::Align2::RIGHT_CENTER,
+                                    mod_text,
+                                    egui::FontId::proportional(11.5),
+                                    theme.palette.muted(),
+                                );
+                                if response.double_clicked() {
+                                    if entry.directory {
+                                        self.navigate(entry.path);
+                                    } else {
+                                        self.selected.clear();
+                                        self.selected.insert(entry.path);
+                                        if self.request.mode == "open" && !self.folder_mode() {
+                                            self.choose(&ctx);
+                                        }
+                                    }
+                                    break;
+                                }
+                                if response.clicked() {
+                                    let modifiers = ui.input(|input| input.modifiers);
+                                    self.select_index(idx, modifiers);
+                                }
+                            }
+                        });
+                }
+            });
     }
 }
 
@@ -1126,25 +1640,28 @@ pub fn run() -> eframe::Result {
         std::process::exit(2);
     }
     let user_config = config::Config::load();
-    let theme = Theme::builtin(&user_config.theme).or_else(|| Theme::builtin("win7"));
+    let theme = Theme::builtin(&user_config.theme)
+        .or_else(|| Theme::builtin("win7"))
+        .expect("bundled win7 theme must exist");
     let bookmarks = user_config.bookmarks;
+    let window_title = if request.title.is_empty() {
+        "RiceField • Choose File".to_owned()
+    } else {
+        format!("{} — RiceField", request.title)
+    };
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Glow,
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([900.0, 640.0])
+            .with_inner_size([920.0, 640.0])
             .with_min_inner_size([640.0, 420.0]),
         ..Default::default()
     };
     eframe::run_native(
-        "RiceField • File Picker",
+        &window_title,
         options,
         Box::new(move |creation| {
-            if let Some(theme) = theme {
-                theme.apply(&creation.egui_ctx);
-            } else {
-                creation.egui_ctx.set_visuals(egui::Visuals::dark());
-            }
-            Ok(Box::new(Picker::new(request, bookmarks)))
+            theme.apply(&creation.egui_ctx);
+            Ok(Box::new(Picker::new(request, bookmarks, theme)))
         }),
     )
 }
@@ -1215,7 +1732,7 @@ mod tests {
             selected_filter: None,
             choices: vec![],
         };
-        let mut picker = Picker::new(req, Vec::new());
+        let mut picker = Picker::new(req, Vec::new(), Theme::builtin("win7").unwrap());
         picker.new_folder_name = "sub".into();
         picker.create_new_folder().unwrap();
         assert_eq!(picker.folder, dir.join("sub"));

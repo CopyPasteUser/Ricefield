@@ -2764,17 +2764,39 @@ impl Explorer {
     }
 
     fn finish_drag(&mut self, context: &egui::Context) {
-        if context.input(|input| input.key_pressed(Key::Escape) || !input.focused) {
+        if context.input(|input| input.key_pressed(Key::Escape)) {
             self.drag_files = None;
             return;
         }
-        if !context.input(|input| input.pointer.any_released()) {
+        if self.drag_files.is_none() {
+            return;
+        }
+        let viewport = context.content_rect();
+        let (focused, released, pos) = context.input(|input| {
+            (
+                input.focused,
+                input.pointer.any_released(),
+                input.pointer.latest_pos(),
+            )
+        });
+        let left_window = !focused || pos.is_some_and(|p| !viewport.shrink(4.0).contains(p));
+        if left_window && self.external_drag.is_none() {
+            if let Some(source) = self.drag_files.take() {
+                self.start_external_drag_paths(&source.paths);
+            }
+            return;
+        }
+        if !focused {
+            self.drag_files = None;
+            return;
+        }
+        if !released {
             return;
         }
         let Some(source) = self.drag_files.take() else {
             return;
         };
-        let Some(position) = context.input(|input| input.pointer.latest_pos()) else {
+        let Some(position) = pos else {
             return;
         };
         let target = self.drop_destination(position);
@@ -3146,6 +3168,11 @@ impl Explorer {
     }
 
     fn start_external_drag(&mut self) {
+        let selected = self.selected_paths();
+        self.start_external_drag_paths(&selected);
+    }
+
+    fn start_external_drag_paths(&mut self, paths: &[PathBuf]) {
         if self.current().remote_uri.is_some() {
             self.status = Some((
                 "External drag only supports local files; download remote files first".into(),
@@ -3161,7 +3188,7 @@ impl Explorer {
             ));
             return;
         }
-        match crate::external_drag::launch(&self.selected_paths()) {
+        match crate::external_drag::launch(paths) {
             Ok(session) => {
                 let helper = session.helper;
                 self.external_drag = Some(session);
