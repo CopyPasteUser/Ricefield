@@ -25,6 +25,7 @@ INTERFACE = "org.freedesktop.impl.portal.FileChooser"
 REQUEST_INTERFACE = "org.freedesktop.impl.portal.Request"
 MAX_ACTIVE = 4
 MAX_PAYLOAD = 65536
+IDLE_EXIT_SECONDS = 30
 
 
 def quoted(text: str) -> str:
@@ -205,6 +206,23 @@ def serve(binary: str) -> None:
     loop = GLib.MainLoop()
     active: dict[str, dict] = {}
     connection_ref = [None]
+    idle_timer = [0]
+
+    def cancel_idle() -> None:
+        if idle_timer[0]:
+            GLib.source_remove(idle_timer[0])
+            idle_timer[0] = 0
+
+    def on_idle() -> bool:
+        idle_timer[0] = 0
+        if not active:
+            loop.quit()
+        return False
+
+    def schedule_idle() -> None:
+        cancel_idle()
+        if not active:
+            idle_timer[0] = GLib.timeout_add_seconds(IDLE_EXIT_SECONDS, on_idle)
 
     def complete(handle: str, code: int, values: dict[str, object]) -> bool:
         item = active.pop(handle, None)
@@ -221,6 +239,8 @@ def serve(binary: str) -> None:
             if "current_filter" in values:
                 result["current_filter"] = GLib.Variant("(sa(us))", values["current_filter"])
         item["invocation"].return_value(GLib.Variant("(ua{sv})", (code, result)))
+        if not active:
+            schedule_idle()
         return False
 
     def on_request(_conn, _sender, path, _iface, method, _params, invocation):
@@ -254,6 +274,7 @@ def serve(binary: str) -> None:
         cancelled = threading.Event()
         active[handle] = {"invocation": invocation, "registration": registration,
                           "cancelled": cancelled, "process": None}
+        cancel_idle()
 
         def register(process: subprocess.Popen) -> None:
             GLib.idle_add(lambda: store_process(handle, process))
@@ -279,8 +300,10 @@ def serve(binary: str) -> None:
     def acquired(connection, _name):
         connection_ref[0] = connection
         connection.register_object(OBJECT_PATH, service_iface, on_portal, None, None)
+        schedule_idle()
 
     def lost(_connection, _name):
+        cancel_idle()
         LOG.error("Lost FileChooser D-Bus name")
         loop.quit()
 

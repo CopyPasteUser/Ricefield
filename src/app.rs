@@ -6279,11 +6279,11 @@ impl Explorer {
             self.navigate(entry.path.clone());
         } else {
             #[cfg(target_os = "linux")]
-            let output = Command::new("xdg-open").arg(&entry.path).spawn();
+            let output = open_with::open_default(&entry.path);
             #[cfg(target_os = "macos")]
-            let output = Command::new("open").arg(&entry.path).spawn();
+            let output = Command::new("open").arg(&entry.path).spawn().map(|_| ());
             #[cfg(target_os = "windows")]
-            let output = Command::new("explorer").arg(&entry.path).spawn();
+            let output = Command::new("explorer").arg(&entry.path).spawn().map(|_| ());
             if let Err(error) = output {
                 self.status = Some((format!("Cannot open {}: {error}", entry.name()), true));
             }
@@ -9567,7 +9567,7 @@ impl Explorer {
                     {
                         self.navigate(path.clone());
                         self.preview_path = None;
-                    } else if let Err(error) = Command::new("xdg-open").arg(&path).spawn() {
+                    } else if let Err(error) = open_with::open_default(&path) {
                         self.status = Some((format!("Cannot open previewed file: {error}"), true));
                     }
                 }
