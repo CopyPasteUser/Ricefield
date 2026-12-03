@@ -525,6 +525,49 @@ pub fn is_x11_session_available() -> bool {
     !wayland || forced_x11
 }
 
+/// Release winit's implicit passive pointer grab on its own X11 connection so
+/// our isolated XDND v5 thread can acquire `XGrabPointer` cleanly while button
+/// 1 is still held down.
+pub fn release_winit_pointer_grab(frame: &eframe::Frame) {
+    use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
+    let Ok(handle) = frame.display_handle() else {
+        return;
+    };
+    match handle.as_raw() {
+        RawDisplayHandle::Xlib(xlib) => {
+            if let Some(dpy) = xlib.display
+                && let Ok(api) = unsafe { X11Api::load() }
+            {
+                unsafe {
+                    (api.ungrab_pointer)(dpy.as_ptr(), CURRENT_TIME);
+                    (api.flush)(dpy.as_ptr());
+                }
+            }
+        }
+        RawDisplayHandle::Xcb(xcb) => {
+            if let Some(conn) = xcb.connection
+                && let Ok(lib) = unsafe { Library::new("libxcb.so.1") }
+                    .or_else(|_| unsafe { Library::new("libxcb.so") })
+            {
+                type UngrabFn = unsafe extern "C" fn(*mut c_void, u32) -> u32;
+                type FlushFn = unsafe extern "C" fn(*mut c_void) -> c_int;
+                if let (Ok(ungrab), Ok(flush)) = unsafe {
+                    (
+                        lib.get::<UngrabFn>(b"xcb_ungrab_pointer\0"),
+                        lib.get::<FlushFn>(b"xcb_flush\0"),
+                    )
+                } {
+                    unsafe {
+                        ungrab(conn.as_ptr(), 0);
+                        flush(conn.as_ptr());
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Start a native, windowless X11 XDND v5 drag session on a background thread.
 /// Returns a receiver that reports `Dropped`, `Cancelled`, or `Unavailable`.
 pub fn start_native_drag(paths: Vec<PathBuf>) -> Receiver<NativeDragOutcome> {
@@ -576,19 +619,26 @@ fn run_xdnd_session(paths: &[PathBuf]) -> NativeDragOutcome {
         (api.set_selection_owner)(dpy, xdnd_selection, source_win, CURRENT_TIME);
     }
 
-    let grab = unsafe {
-        (api.grab_pointer)(
-            dpy,
-            root,
-            FALSE,
-            (BUTTON_RELEASE_MASK | POINTER_MOTION_MASK) as c_uint,
-            GRAB_MODE_ASYNC,
-            GRAB_MODE_ASYNC,
-            NONE,
-            cursor,
-            CURRENT_TIME,
-        )
-    };
+    let mut grab = -1;
+    for _ in 0..16 {
+        grab = unsafe {
+            (api.grab_pointer)(
+                dpy,
+                root,
+                FALSE,
+                (BUTTON_RELEASE_MASK | POINTER_MOTION_MASK) as c_uint,
+                GRAB_MODE_ASYNC,
+                GRAB_MODE_ASYNC,
+                NONE,
+                cursor,
+                CURRENT_TIME,
+            )
+        };
+        if grab == GRAB_SUCCESS {
+            break;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
     if grab != GRAB_SUCCESS {
         unsafe {
             (api.free_cursor)(dpy, cursor);

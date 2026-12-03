@@ -2448,6 +2448,7 @@ dependencies = [
  "image",
  "libc",
  "libloading 0.9.0",
+ "raw-window-handle",
  "regex",
  "serde",
  "toml",

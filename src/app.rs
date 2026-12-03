@@ -2765,7 +2765,7 @@ impl Explorer {
         resolve_split_tabs(&self.tabs, self.split_pair)
     }
 
-    fn finish_drag(&mut self, context: &egui::Context) {
+    fn finish_drag(&mut self, context: &egui::Context, frame: &eframe::Frame) {
         if context.input(|input| input.key_pressed(Key::Escape)) {
             self.drag_files = None;
             return;
@@ -2781,10 +2781,11 @@ impl Explorer {
                 input.pointer.latest_pos(),
             )
         });
-        let left_window = !focused || pos.is_some_and(|p| !viewport.shrink(4.0).contains(p));
+        let left_window = !focused || pos.is_some_and(|p| !viewport.shrink(12.0).contains(p));
         if left_window && self.external_drag.is_none() && self.native_drag.is_none() {
             if let Some(source) = self.drag_files.take() {
                 if crate::xdnd::is_x11_session_available() && !source.paths.is_empty() {
+                    crate::xdnd::release_winit_pointer_grab(frame);
                     let rx = crate::xdnd::start_native_drag(source.paths.clone());
                     self.native_drag = Some((source.paths, rx));
                 } else {
@@ -14518,7 +14519,7 @@ impl Drop for Explorer {
 }
 
 impl eframe::App for Explorer {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let context = ui.ctx().clone();
         self.poll_background(&context);
         self.poll_desktop(&context);
@@ -14685,7 +14686,7 @@ impl eframe::App for Explorer {
         self.thumbnails.release_idle_cache();
         self.quick_look_window(&context);
         self.paint_drag_feedback(&context);
-        self.finish_drag(&context);
+        self.finish_drag(&context, frame);
         self.accept_external_drop(&context);
         self.dialogs(&context);
         self.archive_window(&context);

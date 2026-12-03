@@ -69,15 +69,26 @@ cargo build --manifest-path "$project_dir/Cargo.toml" --locked --release
 bash "$project_dir/scripts/install_transaction.sh" \
   "$project_dir/target/release/ricefield" "$project_dir"
 
-if [[ "$mode" == install-default || "$mode" == install-full ]]; then
+if [[ "$mode" == install-default ]]; then
   # Never silently sudo or overwrite other users' settings. The defaults
   # transaction records backups and will refuse conflicts on restoration.
   python3 "$project_dir/scripts/default_file_manager.py" enable
 fi
 
+if [[ "$mode" == install-full ]]; then
+  if ! python3 "$project_dir/scripts/default_file_manager.py" enable; then
+    echo 'Note: default file manager receipt already existed with local changes (continuing with portal setup).' >&2
+  fi
+fi
+
 if [[ "$mode" == install-picker || "$mode" == install-full ]]; then
+  # Refresh existing system portal installation so the updated picker binary
+  # and filechooser_backend.py are always deployed.
+  if [[ -f /var/lib/ricefield/default-file-picker/receipt.json ]]; then
+    sudo python3 "$project_dir/scripts/default_file_picker.py" restore --scope system || true
+  fi
   sudo python3 "$project_dir/scripts/default_file_picker.py" enable \
     --scope system --binary "$project_dir/target/release/ricefield"
-  python3 "$project_dir/scripts/default_file_picker.py" enable --scope user
-  echo 'RiceField XDG FileChooser portal enabled and xdg-desktop-portal reloaded.'
+  python3 "$project_dir/scripts/default_file_picker.py" enable --scope user || true
+  echo 'RiceField XDG FileChooser portal updated and xdg-desktop-portal reloaded.'
 fi

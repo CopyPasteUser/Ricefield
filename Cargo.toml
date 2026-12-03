@@ -16,6 +16,7 @@ libc = "0.2"
 libloading = "0.9.0"
 zbus = "5.19"
 regex = { version = "1.12", default-features = false, features = ["std", "perf", "unicode"] }
+raw-window-handle = "0.6"
 
 [profile.release]
 lto = "thin"
