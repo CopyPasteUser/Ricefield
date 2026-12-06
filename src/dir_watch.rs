@@ -21,6 +21,7 @@ pub struct DirWatcher {
     path: PathBuf,
     events: Receiver<()>,
     stop: Arc<AtomicBool>,
+    active: Arc<AtomicBool>,
 }
 
 impl DirWatcher {
@@ -35,6 +36,8 @@ impl DirWatcher {
             let c_path = CString::new(path.as_os_str().as_bytes()).ok()?;
             let stop = Arc::new(AtomicBool::new(false));
             let thread_stop = Arc::clone(&stop);
+            let active = Arc::new(AtomicBool::new(false));
+            let thread_active = Arc::clone(&active);
             let context = context.clone();
             let (sender, events) = mpsc::sync_channel(1);
             std::thread::spawn(move || {
@@ -57,9 +60,11 @@ impl DirWatcher {
                     drop(descriptor);
                     return;
                 }
+                thread_active.store(true, Ordering::Relaxed);
                 let mut buffer = [0u8; 8192];
                 let mut pending_since: Option<Instant> = None;
-                while !thread_stop.load(Ordering::Relaxed) {
+                let mut watch_valid = true;
+                while watch_valid && !thread_stop.load(Ordering::Relaxed) {
                     let timeout_ms = if pending_since.is_some() { 50 } else { 250 };
                     let mut pollfd = libc::pollfd {
                         fd,
@@ -70,8 +75,14 @@ impl DirWatcher {
                     if ready > 0 {
                         let length =
                             unsafe { libc::read(fd, buffer.as_mut_ptr().cast(), buffer.len()) };
-                        if length > 0 && pending_since.is_none() {
-                            pending_since = Some(Instant::now());
+                        if length > 0 {
+                            if pending_since.is_none() {
+                                pending_since = Some(Instant::now());
+                            }
+                            if contains_ignored(&buffer[..length as usize], watch_id) {
+                                thread_active.store(false, Ordering::Relaxed);
+                                watch_valid = false;
+                            }
                         }
                     }
                     if let Some(since) = pending_since
@@ -82,6 +93,7 @@ impl DirWatcher {
                         context.request_repaint();
                     }
                 }
+                thread_active.store(false, Ordering::Relaxed);
                 unsafe {
                     libc::inotify_rm_watch(fd, watch_id);
                 }
@@ -91,6 +103,7 @@ impl DirWatcher {
                 path: path.to_path_buf(),
                 events,
                 stop,
+                active,
             })
         }
         #[cfg(not(target_os = "linux"))]
@@ -104,6 +117,10 @@ impl DirWatcher {
         &self.path
     }
 
+    pub fn is_watching(&self, path: &Path) -> bool {
+        self.path == path && self.active.load(Ordering::Relaxed)
+    }
+
     pub fn take_changed(&self) -> bool {
         let mut changed = false;
         while self.events.try_recv().is_ok() {
@@ -113,8 +130,35 @@ impl DirWatcher {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn contains_ignored(buffer: &[u8], watch_id: i32) -> bool {
+    let header = std::mem::size_of::<libc::inotify_event>();
+    let mut offset = 0;
+    while let Some(bytes) = buffer.get(offset..offset + header) {
+        // SAFETY: bounds checked; read_unaligned handles arbitrary buffer alignment.
+        let event = unsafe {
+            bytes
+                .as_ptr()
+                .cast::<libc::inotify_event>()
+                .read_unaligned()
+        };
+        let end = offset
+            .saturating_add(header)
+            .saturating_add(event.len as usize);
+        if end > buffer.len() {
+            break;
+        }
+        if event.wd == watch_id && event.mask & libc::IN_IGNORED != 0 {
+            return true;
+        }
+        offset = end;
+    }
+    false
+}
+
 impl Drop for DirWatcher {
     fn drop(&mut self) {
+        self.active.store(false, Ordering::Relaxed);
         self.stop.store(true, Ordering::Relaxed);
     }
 }
@@ -133,6 +177,12 @@ mod tests {
         let ctx = egui::Context::default();
         let watcher = DirWatcher::start(&dir, &ctx).expect("inotify watcher starts");
         assert_eq!(watcher.path(), dir.as_path());
+        let watch_ready = Instant::now() + Duration::from_secs(2);
+        while !watcher.is_watching(&dir) && Instant::now() < watch_ready {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(watcher.is_watching(&dir));
+        assert!(!watcher.is_watching(Path::new("/")));
 
         std::thread::sleep(Duration::from_millis(60));
         fs::write(dir.join("external.txt"), b"hello").unwrap();

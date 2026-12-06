@@ -94,6 +94,156 @@ fn refresh_interval(focused: bool) -> Duration {
     }
 }
 
+fn periodic_refresh_interval(focused: bool, all_local_watched: bool) -> Duration {
+    if all_local_watched {
+        Duration::from_secs(30)
+    } else {
+        refresh_interval(focused)
+    }
+}
+
+fn compute_volume_usage(volumes: &[filesystem::MountedVolume]) -> HashMap<PathBuf, f32> {
+    let mut usage = HashMap::new();
+    for vol in volumes {
+        if !vol.network
+            && let Some((free, total)) = filesystem::volume_space_info(&vol.path)
+            && total > 0
+        {
+            let used = total.saturating_sub(free);
+            usage.insert(
+                vol.path.clone(),
+                (used as f32 / total as f32).clamp(0.0, 1.0),
+            );
+        }
+    }
+    usage
+}
+
+fn immediate_subfolders(path: &Path, show_hidden: bool) -> Vec<(String, PathBuf)> {
+    let Ok(read_dir) = fs::read_dir(path) else {
+        return Vec::new();
+    };
+    let mut dirs = Vec::new();
+    for entry in read_dir.flatten().take(512) {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !show_hidden && name.starts_with('.') {
+            continue;
+        }
+        let child_path = entry.path();
+        let is_dir = entry
+            .file_type()
+            .map(|ft| ft.is_dir() || (ft.is_symlink() && child_path.is_dir()))
+            .unwrap_or(false);
+        if is_dir {
+            dirs.push((name, child_path));
+        }
+    }
+    dirs.sort_by(|a, b| natural_cmp(&a.0.to_lowercase(), &b.0.to_lowercase()));
+    dirs.truncate(40);
+    dirs
+}
+
+fn inline_rename_selection_chars(name: &str, is_dir: bool) -> usize {
+    if !is_dir
+        && !name.starts_with('.')
+        && let Some(dot) = name.rfind('.')
+    {
+        return name[..dot].chars().count();
+    }
+    name.chars().count()
+}
+
+fn inline_rename_rect(rect: Rect, theme: &Theme, compact_view: bool) -> Rect {
+    let shell = theme.shell_kind();
+    if matches!(shell, ShellKind::Chromeos | ShellKind::Aqua) {
+        let left = rect.left() + 46.0;
+        let right = (rect.left() + rect.width() * 0.75 - 8.0)
+            .max(rect.left() + 120.0)
+            .min(rect.right() - 4.0)
+            .max(left + 20.0);
+        let height = 22.0_f32.min((rect.height() - 4.0).max(16.0));
+        let center_y = rect.center().y - 8.0;
+        Rect::from_min_max(
+            Pos2::new(left, center_y - height * 0.5),
+            Pos2::new(right, center_y + height * 0.5),
+        )
+    } else {
+        let left = rect.left() + 40.0;
+        let right_edge = if compact_view || rect.width() < 470.0 {
+            rect.right() - 6.0
+        } else {
+            (rect.left() + rect.width() * 0.50 - 6.0).max(rect.left() + 120.0)
+        };
+        let right = right_edge.min(rect.right() - 6.0).max(left + 20.0);
+        let height = 24.0_f32.min((rect.height() - 2.0).max(18.0));
+        let center_y = rect.center().y;
+        Rect::from_min_max(
+            Pos2::new(left, center_y - height * 0.5),
+            Pos2::new(right, center_y + height * 0.5),
+        )
+    }
+}
+
+const SHORTCUT_GROUPS: &[(&str, &[(&str, &str)])] = &[
+    (
+        "Navigation",
+        &[
+            ("Ctrl+L", "Focus address bar"),
+            ("Alt+Left / Alt+Right", "Back / Forward"),
+            ("Alt+Up / Backspace", "Parent folder"),
+            ("Alt+Home", "Home folder"),
+            ("Enter", "Open selected item"),
+            ("Arrows / Home / End", "Move selection"),
+            ("PageUp / PageDown", "Jump 10 rows"),
+            ("F5 / Ctrl+R", "Refresh folder"),
+        ],
+    ),
+    (
+        "Files & Edit",
+        &[
+            ("Ctrl+N", "New folder"),
+            ("F2", "Rename / batch rename"),
+            ("Ctrl+C / Ctrl+Shift+C", "Copy / Copy paths"),
+            ("Ctrl+X / Ctrl+V", "Cut / Paste"),
+            ("Ctrl+D", "Duplicate selection"),
+            ("Ctrl+Shift+D", "Drag to another app"),
+            ("Ctrl+Z", "Undo last reversible action"),
+            (
+                "Delete / Shift+Delete",
+                "Move to Trash / Delete permanently",
+            ),
+            ("Ctrl+A / Ctrl+I / Ctrl+S", "Select all / Invert / Pattern"),
+            ("Alt+Enter", "Properties"),
+            ("Space", "Quick Look preview"),
+        ],
+    ),
+    (
+        "View & Zoom",
+        &[
+            ("Ctrl+F", "Focus search / filter"),
+            ("Ctrl+H", "Toggle hidden files"),
+            ("F9", "Toggle sidebar"),
+            ("Ctrl++ / Ctrl+- / Ctrl+0", "Zoom in / out / reset"),
+            ("Escape", "Close preview or dialog"),
+        ],
+    ),
+    (
+        "Tabs & Split",
+        &[
+            ("Ctrl+T / Ctrl+Shift+T", "New tab / Reopen closed tab"),
+            ("Ctrl+W", "Close current tab"),
+            ("Ctrl+PageUp / PageDown", "Previous / next tab"),
+            ("Ctrl+Shift+PageUp / PageDown", "Move tab left / right"),
+            ("F3", "Toggle split view"),
+            ("Ctrl+Shift+N", "Open in new window"),
+        ],
+    ),
+    (
+        "Tools & Dialogs",
+        &[("F1", "Keyboard shortcuts"), ("F4", "Open terminal here")],
+    ),
+];
+
 /// Keep folder paths as individual OS arguments: no shell, escaping or UTF-8
 /// conversion. Some terminal servers ignore the child's inherited cwd, so
 /// pass their explicit directory flag where supported.
@@ -247,12 +397,11 @@ impl Eq for RemoteNameSortKey {}
 /// Keep selection and displayed rows aligned with the current filename query,
 /// even while a bounded GIO network search is still in flight. Use decoded names
 /// for matching but preserve encoded URIs for navigation and transfers.
-fn remote_matches_query(entry: &volume::RemoteEntry, query: &str) -> bool {
-    let query = query.trim();
-    query.is_empty()
+fn remote_matches_needle(entry: &volume::RemoteEntry, needle: &str) -> bool {
+    needle.is_empty()
         || volume::display_remote_name(&entry.name)
             .to_lowercase()
-            .contains(&query.to_lowercase())
+            .contains(needle)
 }
 
 /// None means every entry is visible: avoid allocating an index vector on
@@ -266,12 +415,7 @@ fn visible_remote_indices(entries: &[volume::RemoteEntry], query: &str) -> Optio
         entries
             .iter()
             .enumerate()
-            .filter_map(|(index, entry)| {
-                volume::display_remote_name(&entry.name)
-                    .to_lowercase()
-                    .contains(&needle)
-                    .then_some(index)
-            })
+            .filter_map(|(index, entry)| remote_matches_needle(entry, &needle).then_some(index))
             .collect(),
     )
 }
@@ -990,6 +1134,7 @@ struct RemotePreviewResult {
 struct RefreshResult {
     folders: Vec<(u64, PathBuf, Option<SystemTime>)>,
     volumes: Vec<filesystem::MountedVolume>,
+    volume_usage: HashMap<PathBuf, f32>,
     device_volumes: Vec<crate::udisks2::DeviceVolume>,
     places: Vec<(&'static str, PathBuf)>,
     templates: Vec<(String, PathBuf)>,
@@ -1610,6 +1755,9 @@ enum Dialog {
         error: Option<String>,
     },
     ThemeEditor(Box<ThemeEditor>),
+    Shortcuts {
+        filter: String,
+    },
 }
 
 enum ArchiveMode {
@@ -1961,11 +2109,13 @@ pub struct Explorer {
     progress: Option<Progress>,
     cancel: Arc<AtomicBool>,
     volumes: Vec<filesystem::MountedVolume>,
+    volume_usage: HashMap<PathBuf, f32>,
     device_volumes: Vec<crate::udisks2::DeviceVolume>,
     last_refresh_check: Instant,
     places: Vec<(&'static str, PathBuf)>,
     templates: Vec<(String, PathBuf)>,
     dir_watcher: Option<dir_watch::DirWatcher>,
+    inline_rename: Option<(PathBuf, String, bool)>,
     type_ahead: String,
     type_ahead_at: Option<Instant>,
     last_grid_columns: usize,
@@ -2262,11 +2412,13 @@ impl Explorer {
                 path: PathBuf::from("/"),
                 network: false,
             }],
+            volume_usage: HashMap::new(),
             device_volumes: Vec::new(),
-            last_refresh_check: Instant::now() - Duration::from_secs(3),
+            last_refresh_check: Instant::now() - Duration::from_secs(30),
             places: vec![("Home", config::home()), ("Filesystem", PathBuf::from("/"))],
             templates: Vec::new(),
             dir_watcher: None,
+            inline_rename: None,
             type_ahead: String::new(),
             type_ahead_at: None,
             last_grid_columns: 1,
@@ -2587,6 +2739,7 @@ impl Explorer {
     }
 
     fn new_tab_at(&mut self, location: Location) {
+        self.inline_rename = None;
         let previous = self.tabs.get(self.active).map(|tab| tab.id);
         let id = self.next_tab;
         self.next_tab += 1;
@@ -2632,6 +2785,7 @@ impl Explorer {
 
     /// Common tab dispatcher for keyboard, context menus and every rice shell.
     fn tab_command(&mut self, command: TabCommand) {
+        self.inline_rename = None;
         match command {
             TabCommand::New => self.new_tab_like_current(),
             TabCommand::Activate(index) if index < self.tabs.len() => {
@@ -3243,6 +3397,7 @@ impl Explorer {
     }
 
     fn close_tab(&mut self, index: usize) {
+        self.inline_rename = None;
         if self.tabs.len() == 1 {
             self.navigate(config::home());
             return;
@@ -4244,6 +4399,7 @@ impl Explorer {
     }
 
     fn navigate(&mut self, path: PathBuf) {
+        self.inline_rename = None;
         self.thumbnails.clear_pending();
         if path == self.current().path && self.current().remote_uri.is_none() {
             self.scan(self.active);
@@ -4279,6 +4435,7 @@ impl Explorer {
     }
 
     fn navigate_remote(&mut self, uri: String) {
+        self.inline_rename = None;
         self.thumbnails.clear_pending();
         if self.current().remote_uri.as_deref() == Some(&uri) {
             self.scan(self.active);
@@ -4297,6 +4454,7 @@ impl Explorer {
     }
 
     fn history(&mut self, backwards: bool) {
+        self.inline_rename = None;
         if self.current_mut().travel(backwards) {
             self.preview_path = None;
             self.preview_content = None;
@@ -4783,6 +4941,7 @@ impl Explorer {
             self.templates = result.templates;
             self.refresh_in_flight = false;
             self.volumes = result.volumes;
+            self.volume_usage = result.volume_usage;
             self.device_volumes = result.device_volumes;
             for (tab_id, path, modified) in result.folders {
                 if let Some(index) = self.tabs.iter().position(|tab| {
@@ -4846,7 +5005,7 @@ impl Explorer {
                 }
                 Err(error) => (error, true),
             });
-            self.last_refresh_check = Instant::now() - Duration::from_secs(3);
+            self.last_refresh_check = Instant::now() - Duration::from_secs(30);
         }
         while let Ok(event) = self.keyring_receiver.try_recv() {
             self.keyring_busy = false;
@@ -6927,21 +7086,20 @@ impl Explorer {
                         down,
                     );
                 }
-                if enter
-                    && let Some(uri) = self.current().remote_selected_uri.clone()
-                    && let Some(entry) = self
+                if enter && let Some(uri) = self.current().remote_selected_uri.clone() {
+                    let needle = self.current().query.trim().to_lowercase();
+                    if let Some(entry) = self
                         .current()
                         .remote_entries
                         .iter()
-                        .find(|entry| {
-                            entry.uri == uri && remote_matches_query(entry, &self.current().query)
-                        })
+                        .find(|entry| entry.uri == uri && remote_matches_needle(entry, &needle))
                         .cloned()
-                {
-                    if entry.is_directory {
-                        self.navigate_remote(uri);
-                    } else if entry.is_regular_file {
-                        self.start_remote_preview(uri);
+                    {
+                        if entry.is_directory {
+                            self.navigate_remote(uri);
+                        } else if entry.is_regular_file {
+                            self.start_remote_preview(uri);
+                        }
                     }
                 }
             }
@@ -7051,6 +7209,11 @@ impl Explorer {
                     pattern: "*".to_owned(),
                 });
             }
+            if key == Key::F1 && !ctrl && !alt && !shift {
+                self.dialog = Some(Dialog::Shortcuts {
+                    filter: String::new(),
+                });
+            }
             if key == Key::F4 && !ctrl && !alt && self.current().remote_uri.is_none() {
                 let path = self.current().path.clone();
                 self.open_terminal_for(path);
@@ -7138,10 +7301,14 @@ impl Explorer {
                 .unwrap_or_default()
                 .to_string_lossy()
                 .into_owned();
-            self.dialog = Some(Dialog::Name {
-                mode: NameMode::Rename(path.clone()),
-                value: name,
-            });
+            if self.config.view != "grid" && self.current().remote_uri.is_none() {
+                self.inline_rename = Some((path.clone(), name, true));
+            } else {
+                self.dialog = Some(Dialog::Name {
+                    mode: NameMode::Rename(path.clone()),
+                    value: name,
+                });
+            }
         }
     }
 
@@ -7314,12 +7481,17 @@ impl Explorer {
         }
         let glob = file_view::CompiledGlob::new(trimmed);
         let tab = self.current_mut();
+        let has_folded = tab.folded_names.len() == tab.entries.len();
         let mut matched = BTreeSet::new();
         let mut last = None;
         for (vis_idx, &entry_idx) in tab.visible.iter().enumerate() {
             if let Some(entry) = tab.entries.get(entry_idx) {
-                let lower = entry.name().to_lowercase();
-                if glob.matches(&lower) {
+                let is_match = if has_folded {
+                    glob.matches_folded(&tab.folded_names[entry_idx])
+                } else {
+                    glob.matches(&entry.name())
+                };
+                if is_match {
                     matched.insert(entry.path.clone());
                     last = Some(vis_idx);
                 }
@@ -7453,13 +7625,18 @@ impl Explorer {
         }
         self.type_ahead.push_str(&text.to_lowercase());
         self.type_ahead_at = Some(now);
-        let needle = self.type_ahead.clone();
+        let needle = self.type_ahead.as_str();
         let found = {
             let tab = self.current();
+            let has_folded = tab.folded_names.len() == tab.entries.len();
             tab.visible.iter().position(|&entry_idx| {
-                tab.entries
-                    .get(entry_idx)
-                    .is_some_and(|e| e.name().to_lowercase().starts_with(&needle))
+                if has_folded {
+                    tab.folded_names[entry_idx].starts_with(needle)
+                } else {
+                    tab.entries
+                        .get(entry_idx)
+                        .is_some_and(|e| e.name().to_lowercase().starts_with(needle))
+                }
             })
         };
         if let Some(vis_idx) = found {
@@ -7518,14 +7695,14 @@ impl Explorer {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "extracted".to_owned());
+        let lower_name = raw_name.to_lowercase();
         let base_stem = [
             ".tar.gz", ".tar.xz", ".tar.zst", ".tar.bz2", ".tgz", ".txz", ".zip", ".7z", ".rar",
             ".tar",
         ]
         .iter()
         .find_map(|ext| {
-            raw_name
-                .to_lowercase()
+            lower_name
                 .ends_with(ext)
                 .then(|| raw_name[..raw_name.len() - ext.len()].to_owned())
         })
@@ -8064,6 +8241,13 @@ impl Explorer {
                     ui.label("A Windows 98-era inspired Linux file manager.");
                     ui.small("No Microsoft assets or bundled Windows applications.");
                     ui.label("Ctrl+N folder · F2 rename · F3 split · Ctrl+F search");
+                    ui.separator();
+                    if ui.button("Keyboard shortcuts  F1").clicked() {
+                        self.dialog = Some(Dialog::Shortcuts {
+                            filter: String::new(),
+                        });
+                        ui.close();
+                    }
                 });
             }
             if is_luna {
@@ -8119,6 +8303,24 @@ impl Explorer {
                     ui.strong("RiceField · XP Luna");
                     ui.label("A Linux file manager with original XP-inspired visuals.");
                     ui.label("Keyboard shortcuts: Ctrl+N, Ctrl+T, F3, Ctrl+F.");
+                    ui.separator();
+                    if ui.button("Keyboard shortcuts  F1").clicked() {
+                        self.dialog = Some(Dialog::Shortcuts {
+                            filter: String::new(),
+                        });
+                        ui.close();
+                    }
+                });
+            }
+            if !is_classic && !is_luna {
+                ui.menu_button(egui::RichText::new("Help").color(menu_text), |ui| {
+                    ui.set_min_width(220.0);
+                    if ui.button("Keyboard shortcuts  F1").clicked() {
+                        self.dialog = Some(Dialog::Shortcuts {
+                            filter: String::new(),
+                        });
+                        ui.close();
+                    }
                 });
             }
         });
@@ -9020,20 +9222,21 @@ impl Explorer {
                                     .show(ui, |ui| {
                                         ui.horizontal(|ui| {
                                             ui.spacing_mut().item_spacing.x = 1.0;
+                                            let crumb_color = if win10 || finder_shell {
+                                                Color32::from_rgb(48, 48, 48)
+                                            } else {
+                                                Color32::from_rgb(39, 71, 98)
+                                            };
+                                            let show_hidden = self.config.show_hidden;
+                                            let mut nav_target = None;
+                                            let mut tab_target = None;
                                             for crumb in crumbs {
                                                 let response = ui
                                                     .add(
                                                         egui::Button::new(
-                                                            egui::RichText::new(format!(
-                                                                "{}  >",
-                                                                crumb.label
-                                                            ))
-                                                            .size(12.0)
-                                                            .color(if win10 || finder_shell {
-                                                                Color32::from_rgb(48, 48, 48)
-                                                            } else {
-                                                                Color32::from_rgb(39, 71, 98)
-                                                            }),
+                                                            egui::RichText::new(&crumb.label)
+                                                                .size(12.0)
+                                                                .color(crumb_color),
                                                         )
                                                         .frame(false),
                                                     )
@@ -9049,10 +9252,66 @@ impl Explorer {
                                                     });
                                                 }
                                                 if response.middle_clicked() {
-                                                    self.new_tab(crumb.path);
+                                                    tab_target = Some(crumb.path.clone());
                                                 } else if response.clicked() {
-                                                    self.navigate(crumb.path);
+                                                    nav_target = Some(crumb.path.clone());
                                                 }
+                                                ui.push_id(&crumb.path, |ui| {
+                                                    ui.scope(|ui| {
+                                                        ui.style_mut().spacing.button_padding =
+                                                            egui::vec2(2.0, 1.0);
+                                                        ui.visuals_mut()
+                                                            .widgets
+                                                            .inactive
+                                                            .weak_bg_fill = Color32::TRANSPARENT;
+                                                        ui.menu_button(
+                                                            egui::RichText::new("›")
+                                                                .size(12.0)
+                                                                .color(crumb_color),
+                                                            |ui| {
+                                                                ui.set_min_width(170.0);
+                                                                let subfolders =
+                                                                    immediate_subfolders(
+                                                                        &crumb.path,
+                                                                        show_hidden,
+                                                                    );
+                                                                if subfolders.is_empty() {
+                                                                    ui.weak("(no subfolders)");
+                                                                } else {
+                                                                    egui::ScrollArea::vertical()
+                                                                        .max_height(320.0)
+                                                                        .show(ui, |ui| {
+                                                                            for (name, path) in
+                                                                                subfolders
+                                                                            {
+                                                                                let item = ui
+                                                                                    .button(&name);
+                                                                                if item
+                                                                                    .middle_clicked(
+                                                                                    )
+                                                                                {
+                                                                                    tab_target =
+                                                                                        Some(path);
+                                                                                    ui.close();
+                                                                                } else if item
+                                                                                    .clicked()
+                                                                                {
+                                                                                    nav_target =
+                                                                                        Some(path);
+                                                                                    ui.close();
+                                                                                }
+                                                                            }
+                                                                        });
+                                                                }
+                                                            },
+                                                        );
+                                                    });
+                                                });
+                                            }
+                                            if let Some(path) = tab_target {
+                                                self.new_tab(path);
+                                            } else if let Some(path) = nav_target {
+                                                self.navigate(path);
                                             }
                                         });
                                     });
@@ -9087,14 +9346,20 @@ impl Explorer {
                     Color32::from_rgb(218, 234, 250),
                 );
                 ui.painter().line_segment(
-                    [r.left_top() + Vec2::new(0.0, 1.0), r.right_top() + Vec2::new(0.0, 1.0)],
+                    [
+                        r.left_top() + Vec2::new(0.0, 1.0),
+                        r.right_top() + Vec2::new(0.0, 1.0),
+                    ],
                     egui::Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 210)),
                 );
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 7.0;
                     ui.menu_button("Organize", |ui| {
                         ui.set_min_width(195.0);
-                        if ui.add_enabled(local, egui::Button::new("New folder  Ctrl+N")).clicked() {
+                        if ui
+                            .add_enabled(local, egui::Button::new("New folder  Ctrl+N"))
+                            .clicked()
+                        {
                             self.file_command(FileCommand::NewFolder);
                             ui.close();
                         }
@@ -9105,7 +9370,11 @@ impl Explorer {
                             ("Paste  Ctrl+V", local, FileCommand::Paste),
                             ("Rename  F2", has_selection, FileCommand::Rename),
                             ("Move to Trash  Delete", has_selection, FileCommand::Trash),
-                            ("Properties  Alt+Enter", has_selection, FileCommand::Properties),
+                            (
+                                "Properties  Alt+Enter",
+                                has_selection,
+                                FileCommand::Properties,
+                            ),
                         ] {
                             if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
                                 self.file_command(command);
@@ -9113,33 +9382,49 @@ impl Explorer {
                             }
                         }
                     });
-                    if ui.add_enabled(has_selection, egui::Button::new("Open")).clicked()
-                        && let Some(entry) = self.current().entries.iter()
-                            .find(|entry| self.current().selected.contains(&entry.path)).cloned()
+                    if ui
+                        .add_enabled(has_selection, egui::Button::new("Open"))
+                        .clicked()
+                        && let Some(entry) = self
+                            .current()
+                            .entries
+                            .iter()
+                            .find(|entry| self.current().selected.contains(&entry.path))
+                            .cloned()
                     {
                         self.activate(&entry);
                     }
                     ui.menu_button("Share", |ui| {
                         ui.set_min_width(175.0);
-                        if ui.add_enabled(has_selection, egui::Button::new("Copy file path"))
+                        if ui
+                            .add_enabled(has_selection, egui::Button::new("Copy file path"))
                             .on_hover_text("Copy the selected Linux path for sharing")
                             .clicked()
                         {
                             self.copy_selected_paths(ui.ctx());
                             ui.close();
                         }
-                        if ui.add_enabled(has_selection, egui::Button::new("Compress selected…"))
-                            .on_hover_text("Create a local archive without overwriting existing files")
+                        if ui
+                            .add_enabled(has_selection, egui::Button::new("Compress selected…"))
+                            .on_hover_text(
+                                "Create a local archive without overwriting existing files",
+                            )
                             .clicked()
                         {
                             self.open_archive_create();
                             ui.close();
                         }
                     });
-                    if ui.add_enabled(local, egui::Button::new("New folder")).clicked() {
+                    if ui
+                        .add_enabled(local, egui::Button::new("New folder"))
+                        .clicked()
+                    {
                         self.file_command(FileCommand::NewFolder);
                     }
-                    if ui.add_enabled(local, egui::Button::new("Add to favorites")).clicked() {
+                    if ui
+                        .add_enabled(local, egui::Button::new("Add to favorites"))
+                        .clicked()
+                    {
                         self.toggle_bookmark();
                     }
                     ui.separator();
@@ -9150,7 +9435,10 @@ impl Explorer {
                             ("Large icons", "grid"),
                             ("Compact list", "compact"),
                         ] {
-                            if ui.selectable_label(self.config.view == view, title).clicked() {
+                            if ui
+                                .selectable_label(self.config.view == view, title)
+                                .clicked()
+                            {
                                 self.config.view = view.into();
                                 self.dirty_config = true;
                                 self.save_current_folder_view();
@@ -9158,7 +9446,10 @@ impl Explorer {
                             }
                         }
                         ui.separator();
-                        if ui.checkbox(&mut self.config.show_sidebar, "Navigation pane").changed() {
+                        if ui
+                            .checkbox(&mut self.config.show_sidebar, "Navigation pane")
+                            .changed()
+                        {
                             self.dirty_config = true;
                         }
                         if ui.button("Toggle split view  F3").clicked() {
@@ -9166,7 +9457,9 @@ impl Explorer {
                             ui.close();
                         }
                     });
-                    if ui.add_enabled(has_selection, egui::Button::new(i18n::tr("Preview pane"))).clicked()
+                    if ui
+                        .add_enabled(has_selection, egui::Button::new(i18n::tr("Preview pane")))
+                        .clicked()
                         && let Some(path) = self.selected_paths().first().cloned()
                     {
                         if self.preview_path.as_ref() == Some(&path) {
@@ -9176,15 +9469,28 @@ impl Explorer {
                             self.open_preview(path);
                         }
                     }
-                    if ui.button(if self.aero_advanced_open { "Hide tools" } else { "More tools" })
-                        .on_hover_text("Archives, filters, saved searches, session and theme settings")
+                    if ui
+                        .button(if self.aero_advanced_open {
+                            "Hide tools"
+                        } else {
+                            "More tools"
+                        })
+                        .on_hover_text(
+                            "Archives, filters, saved searches, session and theme settings",
+                        )
                         .clicked()
                     {
                         self.aero_advanced_open = !self.aero_advanced_open;
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("?").on_hover_text("Windows 7-inspired shell · RiceField keyboard shortcuts in --help").clicked() {
-                            self.status = Some(("RiceField: Ctrl+L address · Ctrl+F search · Ctrl+T new tab · F3 split · Alt+Enter properties".into(), false));
+                        if ui
+                            .button("?")
+                            .on_hover_text("Keyboard shortcuts (F1)")
+                            .clicked()
+                        {
+                            self.dialog = Some(Dialog::Shortcuts {
+                                filter: String::new(),
+                            });
                         }
                     });
                 });
@@ -10422,6 +10728,16 @@ impl Explorer {
                                         "{}\nRight-click for mount actions",
                                         path.display()
                                     ));
+                                    if !volume.network
+                                        && let Some(&ratio) = self.volume_usage.get(&path)
+                                    {
+                                        shell_components::paint_volume_usage_bar(
+                                            ui.painter(),
+                                            response.rect,
+                                            ratio,
+                                            &theme,
+                                        );
+                                    }
                                     if path != Path::new("/") {
                                         response.context_menu(|ui| {
                                             if ui
@@ -12356,6 +12672,71 @@ impl Explorer {
         };
         let (rect, response) =
             shell_renderer::file_cell(ui, entry, &self.theme, selected, item, thumbnail);
+        let is_renaming = !item.grid
+            && tab_index == self.active
+            && self
+                .inline_rename
+                .as_ref()
+                .is_some_and(|(target, _, _)| target == &entry.path);
+        if is_renaming {
+            let name_rect = inline_rename_rect(rect, &self.theme, self.config.view == "compact");
+            ui.painter()
+                .rect_filled(name_rect, 2.0, self.theme.palette.panel());
+            let edit_id =
+                ui.make_persistent_id(("inline_rename", self.tabs[tab_index].id, &entry.path));
+            let mut commit_action = None;
+            let mut clear_rename = false;
+            if let Some((target_path, draft, needs_focus)) = self.inline_rename.as_mut() {
+                let target_clone = target_path.clone();
+                let just_focused = *needs_focus;
+                let mut output = None;
+                ui.scope_builder(egui::UiBuilder::new().max_rect(name_rect), |ui| {
+                    output = Some(
+                        egui::TextEdit::singleline(draft)
+                            .id(edit_id)
+                            .desired_width(name_rect.width())
+                            .show(ui),
+                    );
+                });
+                if let Some(mut output) = output {
+                    if *needs_focus {
+                        output.response.request_focus();
+                        let stem_chars = inline_rename_selection_chars(draft, entry.is_dir);
+                        output
+                            .state
+                            .cursor
+                            .set_char_range(Some(egui::text::CCursorRange::two(
+                                egui::text::CCursor::new(0),
+                                egui::text::CCursor::new(stem_chars),
+                            )));
+                        output.state.store(ui.ctx(), output.response.id);
+                        *needs_focus = false;
+                    }
+                    if !just_focused {
+                        let enter_pressed = ui.input(|input| input.key_pressed(Key::Enter));
+                        let escape_pressed = ui.input(|input| input.key_pressed(Key::Escape));
+                        if enter_pressed {
+                            let trimmed = draft.trim().to_owned();
+                            if !trimmed.is_empty() && trimmed != entry.name().as_ref() {
+                                commit_action = Some(Action::Rename {
+                                    source: target_clone,
+                                    name: trimmed,
+                                });
+                            }
+                            clear_rename = true;
+                        } else if escape_pressed || output.response.lost_focus() {
+                            clear_rename = true;
+                        }
+                    }
+                }
+            }
+            if clear_rename {
+                self.inline_rename = None;
+            }
+            if let Some(action) = commit_action {
+                self.run_action(action);
+            }
+        }
         if self.drop_targets_active && entry.is_dir {
             self.drop_areas.push(DropArea {
                 tab_id: self.tabs[tab_index].id,
@@ -12364,52 +12745,55 @@ impl Explorer {
                 folder: true,
             });
         }
-        if response.drag_started()
-            && let Some(origin) = ui.input(|input| input.pointer.press_origin())
-            && marquee_from_list_whitespace(item, rect, origin)
-        {
-            if self.active != tab_index {
-                self.tab_command(TabCommand::Activate(tab_index));
-            }
-            let additive = ui.input(|input| input.modifiers.command);
-            self.marquee = Some(MarqueeSelection::begin(
-                &mut self.tabs[tab_index],
-                origin,
-                additive,
-            ));
-        } else if response.drag_started() {
-            self.marquee = None;
-            if self.active != tab_index {
-                self.tab_command(TabCommand::Activate(tab_index));
-            }
-            if !selected {
-                self.select_entry(entry, index, Modifiers::default());
-            }
-            self.drag_files = Some(DragFiles {
-                source_tab: self.tabs[tab_index].id,
-                paths: self.selected_paths(),
-            });
-        }
-        let double = response.double_clicked();
-        let clicked = response.clicked();
-        let middle = response.middle_clicked();
-        if (clicked || double || middle || response.secondary_clicked()) && self.active != tab_index
-        {
-            self.tab_command(TabCommand::Activate(tab_index));
-        }
-        if middle && entry.is_dir {
-            self.new_tab(entry.path.clone());
-        } else if clicked || double {
-            let modifiers = ui.input(|input| input.modifiers);
-            self.select_entry(entry, index, modifiers);
-            if double
-                || (self.config.single_click_open
-                    && clicked
-                    && !modifiers.command
-                    && !modifiers.shift
-                    && !modifiers.alt)
+        if !is_renaming {
+            if response.drag_started()
+                && let Some(origin) = ui.input(|input| input.pointer.press_origin())
+                && marquee_from_list_whitespace(item, rect, origin)
             {
-                self.activate(entry);
+                if self.active != tab_index {
+                    self.tab_command(TabCommand::Activate(tab_index));
+                }
+                let additive = ui.input(|input| input.modifiers.command);
+                self.marquee = Some(MarqueeSelection::begin(
+                    &mut self.tabs[tab_index],
+                    origin,
+                    additive,
+                ));
+            } else if response.drag_started() {
+                self.marquee = None;
+                if self.active != tab_index {
+                    self.tab_command(TabCommand::Activate(tab_index));
+                }
+                if !selected {
+                    self.select_entry(entry, index, Modifiers::default());
+                }
+                self.drag_files = Some(DragFiles {
+                    source_tab: self.tabs[tab_index].id,
+                    paths: self.selected_paths(),
+                });
+            }
+            let double = response.double_clicked();
+            let clicked = response.clicked();
+            let middle = response.middle_clicked();
+            if (clicked || double || middle || response.secondary_clicked())
+                && self.active != tab_index
+            {
+                self.tab_command(TabCommand::Activate(tab_index));
+            }
+            if middle && entry.is_dir {
+                self.new_tab(entry.path.clone());
+            } else if clicked || double {
+                let modifiers = ui.input(|input| input.modifiers);
+                self.select_entry(entry, index, modifiers);
+                if double
+                    || (self.config.single_click_open
+                        && clicked
+                        && !modifiers.command
+                        && !modifiers.shift
+                        && !modifiers.alt)
+                {
+                    self.activate(entry);
+                }
             }
         }
         response.context_menu(|ui| {
@@ -12532,10 +12916,15 @@ impl Explorer {
                 ui.close();
             }
             if ui.button("Rename").clicked() {
-                self.dialog = Some(Dialog::Name {
-                    mode: NameMode::Rename(entry.path.clone()),
-                    value: entry.name().into_owned(),
-                });
+                let name = entry.name().into_owned();
+                if self.config.view != "grid" && self.current().remote_uri.is_none() {
+                    self.inline_rename = Some((entry.path.clone(), name, true));
+                } else {
+                    self.dialog = Some(Dialog::Name {
+                        mode: NameMode::Rename(entry.path.clone()),
+                        value: name,
+                    });
+                }
                 ui.close();
             }
             if ui.button("Duplicate").clicked() {
@@ -13031,6 +13420,73 @@ impl Explorer {
         let existing_custom_actions = self.config.custom_actions.clone();
         if let Some(dialog) = self.dialog.as_mut() {
             match dialog {
+                Dialog::Shortcuts { filter } => {
+                    shell_components::show_dialog(
+                        context,
+                        i18n::tr("Keyboard shortcuts"),
+                        true,
+                        Some(540.0),
+                        |ui| {
+                            let search = ui.add_sized(
+                                [ui.available_width(), 26.0],
+                                egui::TextEdit::singleline(filter)
+                                    .hint_text(i18n::tr("Filter shortcuts…")),
+                            );
+                            if filter.is_empty() && !ui.ctx().egui_wants_keyboard_input() {
+                                search.request_focus();
+                            }
+                            ui.add_space(6.0);
+                            let needle = filter.trim().to_lowercase();
+                            let max_body =
+                                (context.content_rect().height() - 150.0).clamp(160.0, 440.0);
+                            let mut any_match = false;
+                            egui::ScrollArea::vertical()
+                                .max_height(max_body)
+                                .show(ui, |ui| {
+                                    for (group, rows) in SHORTCUT_GROUPS {
+                                        let group_matches = !needle.is_empty()
+                                            && group.to_lowercase().contains(&needle);
+                                        let matching: Vec<_> = rows
+                                            .iter()
+                                            .filter(|(keys, desc)| {
+                                                needle.is_empty()
+                                                    || group_matches
+                                                    || keys.to_lowercase().contains(&needle)
+                                                    || desc.to_lowercase().contains(&needle)
+                                            })
+                                            .copied()
+                                            .collect();
+                                        if matching.is_empty() {
+                                            continue;
+                                        }
+                                        any_match = true;
+                                        ui.strong(*group);
+                                        egui::Grid::new(("shortcuts-grid", *group))
+                                            .num_columns(2)
+                                            .spacing([20.0, 4.0])
+                                            .striped(true)
+                                            .show(ui, |ui| {
+                                                for (keys, desc) in matching {
+                                                    ui.monospace(keys);
+                                                    ui.label(desc);
+                                                    ui.end_row();
+                                                }
+                                            });
+                                        ui.add_space(6.0);
+                                    }
+                                    if !any_match {
+                                        ui.weak("No matching shortcuts.");
+                                    }
+                                });
+                            ui.separator();
+                            ui.horizontal(|ui| {
+                                if ui.button(i18n::tr("Close")).clicked() {
+                                    dismiss = true;
+                                }
+                            });
+                        },
+                    );
+                }
                 Dialog::ThemeEditor(editor) => {
                     shell_components::show_dialog(
                         context,
@@ -14624,9 +15080,18 @@ impl eframe::App for Explorer {
                 }
             }
         }
+        let all_local_watched = self.dir_watcher.as_ref().is_some_and(|watcher| {
+            self.tabs
+                .iter()
+                .filter(|tab| tab.remote_uri.is_none())
+                .all(|tab| watcher.is_watching(&tab.path))
+        });
         if !self.refresh_in_flight
             && self.last_refresh_check.elapsed()
-                >= refresh_interval(context.input(|input| input.focused))
+                >= periodic_refresh_interval(
+                    context.input(|input| input.focused),
+                    all_local_watched,
+                )
         {
             let folders: Vec<_> = self
                 .tabs
@@ -14646,9 +15111,12 @@ impl eframe::App for Explorer {
                         (id, path, modified)
                     })
                     .collect();
+                let volumes = filesystem::mounted_volumes();
+                let volume_usage = compute_volume_usage(&volumes);
                 let _ = sender.send(RefreshResult {
                     folders,
-                    volumes: filesystem::mounted_volumes(),
+                    volumes,
+                    volume_usage,
                     device_volumes: crate::udisks2::volumes(),
                     places: config::sidebar_places(),
                     templates: config::list_templates(),
@@ -16065,5 +16533,90 @@ mod tests {
         assert_ne!(old, updated);
         fs::remove_file(target).unwrap();
         fs::remove_dir(directory).unwrap();
+    }
+
+    #[test]
+    fn periodic_refresh_uses_relaxed_30s_interval_when_all_local_tabs_watched() {
+        assert_eq!(
+            super::periodic_refresh_interval(true, true),
+            Duration::from_secs(30)
+        );
+        assert_eq!(
+            super::periodic_refresh_interval(false, true),
+            Duration::from_secs(30)
+        );
+        assert_eq!(
+            super::periodic_refresh_interval(true, false),
+            Duration::from_secs(3)
+        );
+        assert_eq!(
+            super::periodic_refresh_interval(false, false),
+            Duration::from_secs(15)
+        );
+    }
+
+    #[test]
+    fn inline_rename_selects_stem_only_for_non_dotfile_regular_files() {
+        assert_eq!(super::inline_rename_selection_chars("photo.png", false), 5);
+        assert_eq!(
+            super::inline_rename_selection_chars("archive.tar.gz", false),
+            11
+        );
+        assert_eq!(super::inline_rename_selection_chars("README", false), 6);
+        assert_eq!(super::inline_rename_selection_chars(".bashrc", false), 7);
+        assert_eq!(
+            super::inline_rename_selection_chars(".config.toml", false),
+            12
+        );
+        assert_eq!(super::inline_rename_selection_chars("folder.v1", true), 9);
+        assert_eq!(super::inline_rename_selection_chars("café.txt", false), 4);
+    }
+
+    #[test]
+    fn immediate_subfolders_sorts_filters_hidden_and_caps_at_40() {
+        let unique = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "ricefield-breadcrumb-dirs-{}-{unique}",
+            std::process::id()
+        ));
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("regular.txt"), b"x").unwrap();
+        fs::create_dir(root.join(".hidden_dir")).unwrap();
+        for i in 0..45 {
+            fs::create_dir(root.join(format!("dir_{i:02}"))).unwrap();
+        }
+        let visible = super::immediate_subfolders(&root, false);
+        assert_eq!(visible.len(), 40);
+        assert_eq!(visible[0].0, "dir_00");
+        assert_eq!(visible[39].0, "dir_39");
+        assert!(visible.iter().all(|(name, _)| !name.starts_with('.')));
+
+        let with_hidden = super::immediate_subfolders(&root, true);
+        assert_eq!(with_hidden.len(), 40);
+        assert_eq!(with_hidden[0].0, ".hidden_dir");
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn compute_volume_usage_skips_network_volumes_and_bounds_local_ratios() {
+        let volumes = vec![
+            crate::filesystem::MountedVolume {
+                path: PathBuf::from("/"),
+                network: false,
+            },
+            crate::filesystem::MountedVolume {
+                path: PathBuf::from("/nonexistent-network-mount"),
+                network: true,
+            },
+        ];
+        let usage = super::compute_volume_usage(&volumes);
+        if let Some(&root_ratio) = usage.get(Path::new("/")) {
+            assert!((0.0..=1.0).contains(&root_ratio));
+        }
+        assert!(!usage.contains_key(Path::new("/nonexistent-network-mount")));
     }
 }

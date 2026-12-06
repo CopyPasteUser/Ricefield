@@ -629,6 +629,35 @@ fn paint_file_cell(
             Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
             Color32::WHITE,
         );
+        if visual.grid {
+            let ext = file
+                .path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if ext == "pdf" || crate::preview::video_thumbnail_extension(&ext) {
+                let badge: String = ext.to_ascii_uppercase().chars().take(4).collect();
+                let galley =
+                    painter.layout_no_wrap(badge, FontId::proportional(9.5), Color32::WHITE);
+                let pad = Vec2::new(4.0, 1.5);
+                let pill_size = galley.size() + pad * 2.0;
+                let margin = 2.0;
+                let pill_rect = Rect::from_min_size(
+                    Pos2::new(
+                        (image_area.right() - pill_size.x - margin).max(rect.left() + 2.0),
+                        (image_area.bottom() - pill_size.y - margin).max(rect.top() + 2.0),
+                    ),
+                    pill_size,
+                );
+                painter.rect_filled(
+                    pill_rect,
+                    3,
+                    Color32::from_rgba_unmultiplied(15, 23, 36, 205),
+                );
+                painter.galley(pill_rect.min + pad, galley, Color32::WHITE);
+            }
+        }
     } else {
         paint_file_icon(&painter, icon_area, file, theme);
         if !file.is_dir {

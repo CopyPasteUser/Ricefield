@@ -1107,6 +1107,37 @@ pub fn small_error(ui: &mut egui::Ui, message: impl Into<String>) {
     ui.colored_label(Color32::from_rgb(170, 48, 43), message.into());
 }
 
+/// Draw a compact horizontal volume usage bar along the bottom edge of `rect`.
+pub fn paint_volume_usage_bar(painter: &egui::Painter, rect: Rect, used_ratio: f32, theme: &Theme) {
+    let left = rect.left() + 6.0;
+    let right = rect.right() - 6.0;
+    if right <= left {
+        return;
+    }
+    let bottom = rect.bottom() - 2.0;
+    let top = bottom - 3.0;
+    let track = Rect::from_min_max(Pos2::new(left, top), Pos2::new(right, bottom));
+    painter.rect_filled(track, 1.5, theme.palette.border().gamma_multiply(0.55));
+
+    let ratio = if used_ratio.is_finite() {
+        used_ratio.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let fill_width = track.width() * ratio;
+    if fill_width > 0.0 {
+        let color = if ratio >= 0.90 {
+            Color32::from_rgb(208, 66, 62)
+        } else if ratio >= 0.78 {
+            Color32::from_rgb(218, 146, 36)
+        } else {
+            theme.palette.accent()
+        };
+        let fill = Rect::from_min_size(track.min, Vec2::new(fill_width, track.height()));
+        painter.rect_filled(fill, 1.5, color);
+    }
+}
+
 #[cfg(test)]
 mod luna_tests {
     use super::*;

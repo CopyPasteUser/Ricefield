@@ -588,6 +588,8 @@ fn translate(language: Language, source: &'static str) -> &'static str {
         "New remote folder" => "Neuer Remote-Ordner",
         "Rename remote item" => "Remote-Element umbenennen",
         "Move remote item to Trash?" => "Remote-Element in den Papierkorb verschieben?",
+        "Keyboard shortcuts" => "Tastenkürzel",
+        "Filter shortcuts…" => "Tastenkürzel filtern…",
         _ => source,
     }
 }
@@ -650,6 +652,14 @@ mod tests {
             translate(Language::German, "Destination folder: {path}")
                 .replace("{path}", "/tmp/folder"),
             "Zielordner: /tmp/folder"
+        );
+        assert_eq!(
+            translate(Language::German, "Keyboard shortcuts"),
+            "Tastenkürzel"
+        );
+        assert_eq!(
+            translate(Language::German, "Filter shortcuts…"),
+            "Tastenkürzel filtern…"
         );
     }
 }

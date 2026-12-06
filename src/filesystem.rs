@@ -4849,9 +4849,9 @@ pub fn human_size(bytes: u64) -> String {
     format!("{value:.1} {unit}")
 }
 
-/// Query available non-privileged free bytes on the filesystem containing `path`.
+/// Query `(free_bytes, total_bytes)` on the filesystem containing `path`.
 /// Always call from a background worker, never on the egui render thread.
-pub fn free_space(path: &Path) -> Option<u64> {
+pub fn volume_space_info(path: &Path) -> Option<(u64, u64)> {
     #[cfg(unix)]
     {
         use std::{ffi::CString, os::unix::ffi::OsStrExt};
@@ -4871,13 +4871,25 @@ pub fn free_space(path: &Path) -> Option<u64> {
             stats.f_bsize as u64
         };
         #[allow(clippy::unnecessary_cast)]
-        (stats.f_bavail as u64).checked_mul(frsize)
+        let free_bytes = (stats.f_bavail as u64).checked_mul(frsize)?;
+        #[allow(clippy::unnecessary_cast)]
+        let total_bytes = (stats.f_blocks as u64).checked_mul(frsize)?;
+        if total_bytes == 0 {
+            return None;
+        }
+        Some((free_bytes, total_bytes))
     }
     #[cfg(not(unix))]
     {
         let _ = path;
         None
     }
+}
+
+/// Query available non-privileged free bytes on the filesystem containing `path`.
+/// Always call from a background worker, never on the egui render thread.
+pub fn free_space(path: &Path) -> Option<u64> {
+    volume_space_info(path).map(|(free, _)| free)
 }
 
 pub fn age(modified: Option<SystemTime>) -> String {
