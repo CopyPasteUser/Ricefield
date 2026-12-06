@@ -25,6 +25,60 @@ const CURL_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 const HTTP_NEW: u16 = 201;
 const HTTP_PRECONDITION_FAILED: u16 = 412;
 
+/// Scale transfer timeouts with file size (~512 KiB/s minimum throughput plus a
+/// 3 minute baseline, capped at 6 hours) so 700+ MB NAS uploads do not time out.
+pub(crate) fn transfer_timeout(bytes: u64) -> Duration {
+    let extra_secs = bytes / (512 * 1024);
+    Duration::from_secs(180_u64.saturating_add(extra_secs).min(6 * 3600))
+}
+
+pub(crate) fn ascii_safe_stage_path(path: &Path) -> bool {
+    path.to_str().is_some_and(|text| {
+        !text.is_empty()
+            && text.len() <= 1900
+            && text.starts_with('/')
+            && text
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'-' | b'_' | b' '))
+            && !text.split('/').any(|seg| seg == "." || seg == "..")
+    })
+}
+
+pub(crate) fn read_bounded_stderr(
+    stderr: Option<std::process::ChildStderr>,
+) -> thread::JoinHandle<String> {
+    thread::spawn(move || {
+        let Some(mut pipe) = stderr else {
+            return String::new();
+        };
+        const CAP: usize = 4096;
+        let mut collected = Vec::new();
+        let mut chunk = [0_u8; 1024];
+        loop {
+            match pipe.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if collected.len() < CAP {
+                        let take = n.min(CAP - collected.len());
+                        collected.extend_from_slice(&chunk[..take]);
+                    }
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+        }
+        String::from_utf8_lossy(&collected).into_owned()
+    })
+}
+
+pub(crate) fn sanitize_stderr(raw: &str, password: &str) -> String {
+    let mut text = raw.replace(['\r', '\n', '\t'], " ");
+    if !password.is_empty() {
+        text = text.replace(password, "[REDACTED]");
+    }
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 pub struct UploadRequest {
     pub source: PathBuf,
     pub remote_directory: String,
@@ -115,7 +169,16 @@ fn curl_config(credentials: &MountCredentials) -> Result<String, String> {
     Ok(config)
 }
 
+#[cfg(test)]
 fn curl_command(credentials: &MountCredentials) -> Result<(Command, String), String> {
+    curl_command_with_timeout(credentials, CURL_TIMEOUT)
+}
+
+fn curl_command_with_timeout(
+    credentials: &MountCredentials,
+    timeout: Duration,
+) -> Result<(Command, String), String> {
+    let max_time = timeout.as_secs().max(60).to_string();
     let mut command = Command::new("curl");
     command.args([
         "--disable",
@@ -126,13 +189,13 @@ fn curl_command(credentials: &MountCredentials) -> Result<(Command, String), Str
         "--proto",
         "=http,https",
         "--max-time",
-        "1200",
+        &max_time,
         "--connect-timeout",
         "15",
         "--retry",
         "0",
     ]);
-    command.stdin(Stdio::piped()).stderr(Stdio::null());
+    command.stdin(Stdio::piped()).stderr(Stdio::piped());
     Ok((command, curl_config(credentials)?))
 }
 
@@ -162,7 +225,27 @@ fn http_action(
     upload_file: Option<&Path>,
     cancelled: &AtomicBool,
 ) -> Result<u16, String> {
-    let (mut command, config) = curl_command(credentials)?;
+    http_action_with_timeout(
+        credentials,
+        method,
+        uri,
+        headers,
+        upload_file,
+        CURL_TIMEOUT,
+        cancelled,
+    )
+}
+
+fn http_action_with_timeout(
+    credentials: &MountCredentials,
+    method: &str,
+    uri: &str,
+    headers: &[String],
+    upload_file: Option<&Path>,
+    timeout: Duration,
+    cancelled: &AtomicBool,
+) -> Result<u16, String> {
+    let (mut command, config) = curl_command_with_timeout(credentials, timeout)?;
     command.args([
         "--request",
         method,
@@ -182,11 +265,13 @@ fn http_action(
     }
     command.arg("--").arg(uri).stdout(Stdio::piped());
     let mut child = launch(command, config)?;
+    let stderr_handle = read_bounded_stderr(child.stderr.take());
     let started = Instant::now();
     loop {
-        if cancelled.load(Ordering::Relaxed) || started.elapsed() > CURL_TIMEOUT {
+        if cancelled.load(Ordering::Relaxed) || started.elapsed() > timeout {
             let _ = child.kill();
             let _ = child.wait();
+            let _ = stderr_handle.join();
             return Err(if cancelled.load(Ordering::Relaxed) {
                 "Upload cancelled"
             } else {
@@ -204,8 +289,13 @@ fn http_action(
                     .take(16)
                     .read_to_string(&mut result)
                     .map_err(|error| format!("Cannot read HTTP status: {error}"))?;
+                let stderr_raw = stderr_handle.join().unwrap_or_default();
                 if !status.success() {
-                    return Err(format!("Network request failed (curl exit {status})"));
+                    let diag = sanitize_stderr(&stderr_raw, &credentials.password);
+                    if diag.is_empty() {
+                        return Err(format!("Network request failed (curl exit {status})"));
+                    }
+                    return Err(format!("Network request failed: {diag} (exit {status})"));
                 }
                 return result
                     .trim()
@@ -216,6 +306,7 @@ fn http_action(
             Err(error) => {
                 let _ = child.kill();
                 let _ = child.wait();
+                let _ = stderr_handle.join();
                 return Err(format!("Cannot wait for WebDAV request: {error}"));
             }
         }
@@ -306,8 +397,98 @@ pub(crate) struct Snapshot {
     pub(crate) bytes: u64,
 }
 
+fn existing_ancestor(mut path: &Path) -> Option<&Path> {
+    loop {
+        if path.exists() {
+            return Some(path);
+        }
+        path = path.parent()?;
+    }
+}
+
+fn cache_stage_root() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_CACHE_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|value| !value.is_empty())
+                .map(|home| PathBuf::from(home).join(".cache"))
+        })?;
+    Some(base.join("ricefield").join("upload-stage"))
+}
+
+fn pick_snapshot_base(required: u64) -> Result<PathBuf, String> {
+    let mut candidates = Vec::new();
+    let temp = std::env::temp_dir();
+    if ascii_safe_stage_path(&temp) {
+        candidates.push((temp, false));
+    }
+    if let Some(cache) = cache_stage_root()
+        && ascii_safe_stage_path(&cache)
+    {
+        candidates.push((cache, true));
+    }
+    let var_tmp = PathBuf::from("/var/tmp");
+    if ascii_safe_stage_path(&var_tmp) {
+        candidates.push((var_tmp, false));
+    }
+    let mut largest_available: Option<u64> = None;
+    for (candidate, is_cache) in candidates {
+        let Some(probe) = existing_ancestor(&candidate) else {
+            continue;
+        };
+        let available = crate::filesystem::free_space(probe);
+        if let Some(bytes) = available {
+            largest_available = Some(largest_available.map_or(bytes, |prev| prev.max(bytes)));
+            if bytes < required {
+                continue;
+            }
+        }
+        if is_cache {
+            if !candidate.exists() {
+                let Some(parent) = candidate.parent() else {
+                    continue;
+                };
+                if !parent.exists() && fs::create_dir_all(parent).is_err() {
+                    continue;
+                }
+                match DirBuilder::new().mode(0o700).create(&candidate) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                    Err(_) => continue,
+                }
+            }
+            if let Ok(meta) = fs::symlink_metadata(&candidate)
+                && meta.is_dir()
+                && !meta.file_type().is_symlink()
+            {
+                return Ok(candidate);
+            }
+        } else if candidate.is_dir() {
+            return Ok(candidate);
+        }
+    }
+    if let Some(largest) = largest_available {
+        return Err(format!(
+            "Not enough local temporary disk space to safely stage and verify this upload (need {}, largest available {}). Free space in /tmp or /var/tmp and try again.",
+            crate::filesystem::human_size(required),
+            crate::filesystem::human_size(largest),
+        ));
+    }
+    Err("Cannot locate an ASCII-safe writable temporary directory for upload staging".into())
+}
+
 impl Snapshot {
     pub(crate) fn create(source: &Path, cancelled: &AtomicBool) -> Result<Self, String> {
+        Self::create_for_copies(source, cancelled, 2)
+    }
+
+    pub(crate) fn create_for_copies(
+        source: &Path,
+        cancelled: &AtomicBool,
+        copies_needed: u64,
+    ) -> Result<Self, String> {
         if cancelled.load(Ordering::Relaxed) {
             return Err("Upload cancelled before local snapshot".into());
         }
@@ -320,10 +501,15 @@ impl Snapshot {
         if !before.is_file() || before.len() > MAX_UPLOAD_BYTES {
             return Err("Upload requires one regular file of at most 8 GiB".into());
         }
+        let required = before
+            .len()
+            .saturating_mul(copies_needed.max(1))
+            .saturating_add(64 * 1024 * 1024);
+        let stage_base = pick_snapshot_base(required)?;
         let directory = (0..16)
             .find_map(|_| {
                 let suffix = random_suffix().ok()?;
-                let directory = std::env::temp_dir().join(format!("ricefield-upload-{suffix}"));
+                let directory = stage_base.join(format!("ricefield-upload-{suffix}"));
                 match DirBuilder::new().mode(0o700).create(&directory) {
                     Ok(()) => Some(directory),
                     _ => None,
@@ -406,7 +592,8 @@ fn verify_remote_bytes(
     snapshot: &mut Snapshot,
     cancelled: &AtomicBool,
 ) -> Result<(), String> {
-    let (mut command, config) = curl_command(credentials)?;
+    let timeout = transfer_timeout(snapshot.bytes);
+    let (mut command, config) = curl_command_with_timeout(credentials, timeout)?;
     command.args([
         "--request",
         "GET",
@@ -414,10 +601,11 @@ fn verify_remote_bytes(
         "--speed-limit",
         "1",
         "--speed-time",
-        "30",
+        "60",
     ]);
     command.arg("--").arg(uri).stdout(Stdio::piped());
     let mut child = launch(command, config)?;
+    let stderr_handle = read_bounded_stderr(child.stderr.take());
     snapshot
         .file
         .seek(SeekFrom::Start(0))
@@ -468,9 +656,14 @@ fn verify_remote_bytes(
         let _ = child.kill();
     }
     let finished = child.wait().map_err(|error| error.to_string())?;
+    let stderr_raw = stderr_handle.join().unwrap_or_default();
     result?;
     if !finished.success() {
-        return Err("GET verification failed on remote server".into());
+        let diag = sanitize_stderr(&stderr_raw, &credentials.password);
+        if diag.is_empty() {
+            return Err("GET verification failed on remote server".into());
+        }
+        return Err(format!("GET verification failed on remote server: {diag}"));
     }
     Ok(())
 }
@@ -481,7 +674,7 @@ fn verify_probe_contents(
     expected: &[u8],
     cancelled: &AtomicBool,
 ) -> Result<(), String> {
-    let (mut command, config) = curl_command(credentials)?;
+    let (mut command, config) = curl_command_with_timeout(credentials, CURL_TIMEOUT)?;
     command.args([
         "--request",
         "GET",
@@ -493,6 +686,7 @@ fn verify_probe_contents(
     ]);
     command.arg("--").arg(uri).stdout(Stdio::piped());
     let mut child = launch(command, config)?;
+    let stderr_handle = read_bounded_stderr(child.stderr.take());
     let mut remote = child.stdout.take().ok_or("Missing WebDAV probe response")?;
     let mut content = Vec::new();
     let result = (|| -> Result<(), String> {
@@ -511,6 +705,7 @@ fn verify_probe_contents(
         let _ = child.kill();
     }
     let status = child.wait().map_err(|error| error.to_string())?;
+    let _ = stderr_handle.join();
     result?;
     if !status.success() || content != expected {
         return Err(
@@ -717,7 +912,7 @@ fn upload_with_journal_directory(
         } else {
             request.credentials
         };
-    let mut snapshot = Snapshot::create(&request.source, cancelled)?;
+    let mut snapshot = Snapshot::create_for_copies(&request.source, cancelled, 1)?;
     probe_no_replace(
         &base,
         &credentials,
@@ -738,12 +933,13 @@ fn upload_with_journal_directory(
     .map_err(|error| {
         format!("Cannot durably record WebDAV upload before PUT: {error}. No data was uploaded")
     })?;
-    let created = http_action(
+    let created = http_action_with_timeout(
         &credentials,
         "PUT",
         &stage,
         &["If-None-Match: *".into()],
         Some(&snapshot.path),
+        transfer_timeout(snapshot.bytes),
         cancelled,
     )
     .map_err(|error| staged_upload_error(&stage, &error))?;
@@ -1759,5 +1955,27 @@ mod tests {
         let (command, config) = curl_command(&credentials).unwrap();
         assert!(!format!("{command:?}").contains("p\"\\ss"));
         assert_eq!(config, "user = \"domain\\\\name:p\\\"\\\\ss\"\nanyauth\n");
+    }
+
+    #[test]
+    fn large_transfer_timeout_scales_with_size_and_caps_at_six_hours() {
+        assert_eq!(transfer_timeout(0), Duration::from_secs(180));
+        let mb700 = transfer_timeout(700 * 1024 * 1024);
+        assert!(mb700 > Duration::from_secs(1500) && mb700 < Duration::from_secs(1800));
+        assert_eq!(
+            transfer_timeout(8 * 1024 * 1024 * 1024),
+            Duration::from_secs(6 * 3600)
+        );
+    }
+
+    #[test]
+    fn ascii_stage_path_and_stderr_redaction_protect_credentials() {
+        assert!(ascii_safe_stage_path(Path::new("/tmp/ricefield_cache")));
+        assert!(!ascii_safe_stage_path(Path::new("/home/üser/.cache")));
+        assert!(!ascii_safe_stage_path(Path::new("/tmp/../etc")));
+        assert_eq!(
+            sanitize_stderr("auth failed\nfor pass=s3cr3t\tnow", "s3cr3t"),
+            "auth failed for pass=[REDACTED] now"
+        );
     }
 }

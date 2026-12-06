@@ -956,8 +956,8 @@ impl eframe::App for Picker {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
                             .add(
-                                egui::Button::new("↻")
-                                    .min_size(egui::vec2(28.0, 24.0))
+                                egui::Button::new("Reload")
+                                    .min_size(egui::vec2(52.0, 24.0))
                                     .corner_radius(radius),
                             )
                             .on_hover_text("Refresh (F5)")
@@ -1021,8 +1021,8 @@ impl eframe::App for Picker {
                     }
                     if ui
                         .add(
-                            egui::Button::new("↑")
-                                .min_size(egui::vec2(28.0, 26.0))
+                            egui::Button::new("Up")
+                                .min_size(egui::vec2(32.0, 26.0))
                                 .corner_radius(radius),
                         )
                         .on_hover_text("Parent folder (Alt+Up / Backspace)")
@@ -1108,8 +1108,8 @@ impl eframe::App for Picker {
                                             if ui
                                                 .add(
                                                     egui::Button::new(
-                                                        egui::RichText::new("✎")
-                                                            .size(11.5)
+                                                        egui::RichText::new("Edit")
+                                                            .size(11.0)
                                                             .color(theme.palette.muted()),
                                                     )
                                                     .frame(false),
@@ -1476,24 +1476,30 @@ impl eframe::App for Picker {
                         (SortBy::Size, "Size", size_w),
                         (SortBy::Modified, "Modified", mod_w),
                     ] {
-                        let arrow = if self.sort_by == kind {
-                            if self.sort_desc { " ▼" } else { " ▲" }
-                        } else {
-                            ""
-                        };
-                        if ui
-                            .add_sized(
-                                [width, 22.0],
-                                egui::Button::new(
-                                    egui::RichText::new(format!("{label}{arrow}"))
-                                        .size(11.5)
-                                        .strong()
-                                        .color(theme.palette.muted()),
-                                )
-                                .frame(false),
+                        let response = ui.add_sized(
+                            [width, 22.0],
+                            egui::Button::new(
+                                egui::RichText::new(label)
+                                    .size(11.5)
+                                    .strong()
+                                    .color(theme.palette.muted()),
                             )
-                            .clicked()
-                        {
+                            .frame(false),
+                        );
+                        if self.sort_by == kind {
+                            let c = response.rect.right_center() - egui::vec2(10.0, 0.0);
+                            let dy = if self.sort_desc { 2.2 } else { -2.2 };
+                            let stroke = egui::Stroke::new(1.4, theme.palette.muted());
+                            ui.painter().line_segment(
+                                [c + egui::vec2(-3.5, -dy), c + egui::vec2(0.0, dy)],
+                                stroke,
+                            );
+                            ui.painter().line_segment(
+                                [c + egui::vec2(0.0, dy), c + egui::vec2(3.5, -dy)],
+                                stroke,
+                            );
+                        }
+                        if response.clicked() {
                             if self.sort_by == kind {
                                 self.sort_desc = !self.sort_desc;
                             } else {

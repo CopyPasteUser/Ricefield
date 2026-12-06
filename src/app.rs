@@ -7896,6 +7896,7 @@ impl Explorer {
                 ui.separator();
             }
             ui.menu_button(egui::RichText::new("File").color(menu_text), |ui| {
+                ui.set_min_width(175.0);
                 if ui.button("New folder  Ctrl+N").clicked() {
                     self.dialog = Some(Dialog::Name {
                         mode: NameMode::Folder(self.current().path.clone()),
@@ -7916,6 +7917,7 @@ impl Explorer {
                 }
             });
             ui.menu_button(egui::RichText::new("Edit").color(menu_text), |ui| {
+                ui.set_min_width(240.0);
                 if ui
                     .add_enabled(
                         self.latest_undo().is_some()
@@ -7952,6 +7954,7 @@ impl Explorer {
                 }
             });
             ui.menu_button(egui::RichText::new("View").color(menu_text), |ui| {
+                ui.set_min_width(175.0);
                 if ui.button("List").clicked() {
                     self.config.view = "list".into();
                     self.dirty_config = true;
@@ -7986,6 +7989,7 @@ impl Explorer {
             });
             if is_classic {
                 ui.menu_button(egui::RichText::new("Go").color(menu_text), |ui| {
+                    ui.set_min_width(190.0);
                     for (label, action) in [
                         ("Back  Alt+Left", ClassicAction::Back),
                         ("Forward  Alt+Right", ClassicAction::Forward),
@@ -8010,6 +8014,7 @@ impl Explorer {
                     }
                 });
                 ui.menu_button(egui::RichText::new("Favorites").color(menu_text), |ui| {
+                    ui.set_min_width(175.0);
                     if ui
                         .add_enabled(
                             self.current().remote_uri.is_none(),
@@ -8032,6 +8037,7 @@ impl Explorer {
                     }
                 });
                 ui.menu_button(egui::RichText::new("Tools").color(menu_text), |ui| {
+                    ui.set_min_width(205.0);
                     if ui
                         .button(if self.classic98_advanced_open {
                             "Hide advanced tools"
@@ -8053,6 +8059,7 @@ impl Explorer {
                     }
                 });
                 ui.menu_button(egui::RichText::new("Help").color(menu_text), |ui| {
+                    ui.set_min_width(280.0);
                     ui.strong("RiceField · Classic Explorer");
                     ui.label("A Windows 98-era inspired Linux file manager.");
                     ui.small("No Microsoft assets or bundled Windows applications.");
@@ -8061,6 +8068,7 @@ impl Explorer {
             }
             if is_luna {
                 ui.menu_button(egui::RichText::new("Favorites").color(menu_text), |ui| {
+                    ui.set_min_width(175.0);
                     if ui.button("Add to Favorites").clicked() {
                         self.toggle_bookmark();
                         ui.close();
@@ -8075,6 +8083,7 @@ impl Explorer {
                     }
                 });
                 ui.menu_button(egui::RichText::new("Tools").color(menu_text), |ui| {
+                    ui.set_min_width(205.0);
                     let open = shell_components::luna_panel_open(
                         ui.ctx(),
                         shell_components::LunaPanel::Advanced,
@@ -8106,6 +8115,7 @@ impl Explorer {
                     }
                 });
                 ui.menu_button(egui::RichText::new("Help").color(menu_text), |ui| {
+                    ui.set_min_width(280.0);
                     ui.strong("RiceField · XP Luna");
                     ui.label("A Linux file manager with original XP-inspired visuals.");
                     ui.label("Keyboard shortcuts: Ctrl+N, Ctrl+T, F3, Ctrl+F.");
@@ -8368,6 +8378,7 @@ impl Explorer {
                     action = Some(TabCommand::Activate(index));
                 }
                 response.context_menu(|ui| {
+                    ui.set_min_width(220.0);
                     if ui.button("Duplicate tab").clicked() {
                         action = Some(TabCommand::Duplicate(index));
                         ui.close();
@@ -9081,7 +9092,8 @@ impl Explorer {
                 );
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 7.0;
-                    ui.menu_button("Organize  v", |ui| {
+                    ui.menu_button("Organize", |ui| {
+                        ui.set_min_width(195.0);
                         if ui.add_enabled(local, egui::Button::new("New folder  Ctrl+N")).clicked() {
                             self.file_command(FileCommand::NewFolder);
                             ui.close();
@@ -9107,7 +9119,8 @@ impl Explorer {
                     {
                         self.activate(&entry);
                     }
-                    ui.menu_button("Share  v", |ui| {
+                    ui.menu_button("Share", |ui| {
+                        ui.set_min_width(175.0);
                         if ui.add_enabled(has_selection, egui::Button::new("Copy file path"))
                             .on_hover_text("Copy the selected Linux path for sharing")
                             .clicked()
@@ -9130,7 +9143,8 @@ impl Explorer {
                         self.toggle_bookmark();
                     }
                     ui.separator();
-                    ui.menu_button("Views  v", |ui| {
+                    ui.menu_button("Views", |ui| {
+                        ui.set_min_width(185.0);
                         for (title, view) in [
                             ("Details", "list"),
                             ("Large icons", "grid"),
@@ -9152,7 +9166,7 @@ impl Explorer {
                             ui.close();
                         }
                     });
-                    if ui.add_enabled(has_selection, egui::Button::new("Preview pane")).clicked()
+                    if ui.add_enabled(has_selection, egui::Button::new(i18n::tr("Preview pane"))).clicked()
                         && let Some(path) = self.selected_paths().first().cloned()
                     {
                         if self.preview_path.as_ref() == Some(&path) {
@@ -9257,6 +9271,7 @@ impl Explorer {
         }
         ui.separator();
         ui.menu_button("Views", |ui| {
+            ui.set_min_width(130.0);
             for (label, view) in [("Icons", "grid"), ("Details", "list")] {
                 if ui
                     .selectable_label(self.config.view == view, label)
@@ -9269,7 +9284,7 @@ impl Explorer {
             }
         });
         if ui
-            .small_button("Refresh")
+            .small_button(i18n::tr("Refresh"))
             .on_hover_text("Refresh (Ctrl+R)")
             .clicked()
         {
@@ -9402,6 +9417,7 @@ impl Explorer {
         }
         if aero {
             ui.menu_button("Options", |ui| {
+                ui.set_min_width(135.0);
                 self.search_scope_buttons(ui);
             });
         } else {
@@ -9459,6 +9475,7 @@ impl Explorer {
                 path.display()
             ))
             .context_menu(|ui| {
+                ui.set_min_width(165.0);
                 if ui.button("Open").clicked() {
                     self.navigate(path.clone());
                     ui.close();
@@ -9527,6 +9544,7 @@ impl Explorer {
             self.open_trash_browser();
         }
         response.context_menu(|ui| {
+            ui.set_min_width(155.0);
             if ui.button(i18n::tr("Open Trash")).clicked() {
                 self.open_trash_browser();
                 ui.close();
@@ -9780,12 +9798,29 @@ impl Explorer {
                                     return;
                                 }
                                 if theme.shell_kind() == ShellKind::Aero {
-                                    for (name, path) in self.places.clone() {
+                                    let home = config::home();
+                                    for (index, (name, path)) in
+                                        self.places.clone().into_iter().enumerate()
+                                    {
+                                        let icon = if index == 0
+                                            || (path == home && path != Path::new("/"))
+                                        {
+                                            shell_components::AeroNavIcon::Home
+                                        } else if path == Path::new("/") {
+                                            shell_components::AeroNavIcon::Computer
+                                        } else if matches!(
+                                            name,
+                                            "Documents" | "Pictures" | "Music" | "Videos"
+                                        ) {
+                                            shell_components::AeroNavIcon::Library
+                                        } else {
+                                            shell_components::AeroNavIcon::Folder
+                                        };
                                         let response = shell_components::aero_sidebar_response(
                                             ui,
                                             name,
                                             self.current().path == path,
-                                            shell_components::AeroNavIcon::Library,
+                                            icon,
                                         );
                                         self.place_response(ui, response, path);
                                     }
@@ -9793,7 +9828,9 @@ impl Explorer {
                                     // The folder tree stays available for directories that
                                     // are not one of the conventional user libraries.
                                     ui.add_space(4.0);
-                                    ui.collapsing("Folders", |ui| self.folder_tree_root(ui));
+                                    ui.collapsing(i18n::tr("Folders"), |ui| {
+                                        self.folder_tree_root(ui)
+                                    });
                                     return;
                                 }
                                 ui.add_space(8.0);
@@ -10253,14 +10290,19 @@ impl Explorer {
                                                     false,
                                                     aqua::AquaNavIcon::Network,
                                                 )
-                                            } else {
-                                                ui.button(if aero {
-                                                    format!("    {}", shorten(&display, 24))
-                                                } else {
-                                                    format!("NAS: {}", shorten(&display, 27))
-                                                })
+                                            } else if aero {
+                                                shell_components::aero_sidebar_response(
+                                                    ui,
+                                                    &shorten(&display, 24),
+                                                    false,
+                                                    shell_components::AeroNavIcon::Network,
+                                                )
                                                 .on_hover_text(&uri)
                                                 .clicked()
+                                            } else {
+                                                ui.button(format!("NAS: {}", shorten(&display, 27)))
+                                                    .on_hover_text(&uri)
+                                                    .clicked()
                                             };
                                             if remote_clicked {
                                                 self.navigate_remote(uri);
@@ -10358,16 +10400,22 @@ impl Explorer {
                                                 shell_components::Win10NavIcon::Folder
                                             },
                                         )
+                                    } else if aero {
+                                        shell_components::aero_sidebar_response(
+                                            ui,
+                                            &label,
+                                            self.current().path == path,
+                                            if volume.network {
+                                                shell_components::AeroNavIcon::Network
+                                            } else {
+                                                shell_components::AeroNavIcon::Computer
+                                            },
+                                        )
                                     } else {
                                         ui.add_sized(
-                                            [ui.available_width(), if aero { 26.0 } else { 29.0 }],
-                                            egui::Button::new(if aero {
-                                                format!("    {label}")
-                                            } else {
-                                                label
-                                            })
-                                            .selected(self.current().path == path)
-                                            .frame(!aero || self.current().path == path),
+                                            [ui.available_width(), 29.0],
+                                            egui::Button::new(label)
+                                                .selected(self.current().path == path),
                                         )
                                     }
                                     .on_hover_text(format!(
@@ -10590,13 +10638,13 @@ impl Explorer {
             self.file_command(FileCommand::Rename);
         }
         if ui
-            .add_enabled(selection > 0, egui::Button::new("Move to Trash"))
+            .add_enabled(selection > 0, egui::Button::new(i18n::tr("Move to Trash")))
             .clicked()
         {
             self.file_command(FileCommand::Trash);
         }
         if ui
-            .add_enabled(selection == 1, egui::Button::new("Properties"))
+            .add_enabled(selection == 1, egui::Button::new(i18n::tr("Properties")))
             .clicked()
         {
             self.file_command(FileCommand::Properties);
@@ -10643,7 +10691,7 @@ impl Explorer {
                     Self::preview_body(ui, content);
                 }
                 ui.separator();
-                if ui.button("Properties").clicked() {
+                if ui.button(i18n::tr("Properties")).clicked() {
                     self.open_properties(path.clone());
                 }
                 if ui.button("Open").clicked() {
@@ -10826,6 +10874,7 @@ impl Explorer {
                 ui.add_space(8.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.menu_button("New", |ui| {
+                        ui.set_min_width(175.0);
                         if ui.button("New folder  Ctrl+N").clicked() {
                             self.dialog = Some(Dialog::Name {
                                 mode: NameMode::Folder(self.current().path.clone()),
@@ -10842,6 +10891,7 @@ impl Explorer {
                         }
                     });
                     ui.menu_button("Actions", |ui| {
+                        ui.set_min_width(245.0);
                         let has_selection = !self.current().selected.is_empty();
                         if ui
                             .add_enabled(has_selection, egui::Button::new("Copy  Ctrl+C"))
@@ -10993,6 +11043,7 @@ impl Explorer {
                         }
                     });
                     ui.menu_button("Archive", |ui| {
+                        ui.set_min_width(225.0);
                         let local = self.current().remote_uri.is_none();
                         let paths = self.selected_paths();
                         let browsable =
@@ -11017,6 +11068,7 @@ impl Explorer {
                         ui.small("Local archives only · bounded extraction · no overwrite");
                     });
                     ui.menu_button("Session", |ui| {
+                        ui.set_min_width(280.0);
                         if ui.button("Open this folder in a new window  Ctrl+Shift+N").clicked() {
                             self.spawn_window();
                             ui.close();
@@ -11135,7 +11187,7 @@ impl Explorer {
                         egui::PopupCloseBehavior::CloseOnClickOutside,
                     ))
                     .ui(ui, |ui| {
-                            ui.set_min_width(200.0);
+                            ui.set_min_width(245.0);
                             let old_filters = (
                                 self.config.filter_kind.clone(),
                                 self.config.filter_size.clone(),
@@ -11334,7 +11386,7 @@ impl Explorer {
                                     self.scan(self.active);
                                     ui.close();
                                 }
-                                if ui.small_button("Remove").clicked() {
+                                if ui.small_button(i18n::tr("Remove")).clicked() {
                                     self.config.saved_searches.retain(|entry| entry != &saved);
                                     self.dirty_config = true;
                                     ui.close();
@@ -11473,6 +11525,7 @@ impl Explorer {
             self.tab_command(TabCommand::Activate(tab_index));
         }
         response.context_menu(|ui| {
+            ui.set_min_width(205.0);
             let parent = self.tabs[tab_index].path.clone();
             if ui.button(i18n::tr("New folder")).clicked() {
                 self.dialog = Some(Dialog::Name {
@@ -11491,6 +11544,7 @@ impl Explorer {
             if !self.templates.is_empty() {
                 let templates = self.templates.clone();
                 ui.menu_button(i18n::tr("Create from template"), |ui| {
+                    ui.set_min_width(165.0);
                     for (name, template_path) in templates {
                         if ui.button(&name).clicked() {
                             self.dialog = Some(Dialog::Name {
@@ -12007,6 +12061,7 @@ impl Explorer {
                                 else if entry.is_regular_file { preview = Some(entry.uri.clone()); }
                             }
                             response.context_menu(|ui| {
+                                ui.set_min_width(185.0);
                                 if entry.is_directory && ui.button("Open folder").clicked() {
                                     open = Some(entry.uri.clone());
                                     ui.close();
@@ -12358,6 +12413,7 @@ impl Explorer {
             }
         }
         response.context_menu(|ui| {
+            ui.set_min_width(210.0);
             if ui.button("Open").clicked() {
                 self.activate(entry);
                 ui.close();
@@ -12559,7 +12615,7 @@ impl Explorer {
                     }
                 }
             }
-            if ui.button("Move to Trash").clicked() {
+            if ui.button(i18n::tr("Move to Trash")).clicked() {
                 if !self.current().selected.contains(&entry.path) {
                     self.select_entry(entry, index, Modifiers::default());
                 }
@@ -12587,7 +12643,7 @@ impl Explorer {
                 }
                 ui.close();
             }
-            if ui.button("Properties").clicked() {
+            if ui.button(i18n::tr("Properties")).clicked() {
                 self.open_properties(entry.path.clone());
                 ui.close();
             }

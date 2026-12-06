@@ -379,10 +379,10 @@ fn shell_composer(ui: &mut egui::Ui, theme: &mut Theme) -> bool {
                         set_component_region(theme, component, region);
                         changed = true;
                     }
-                    if ui.small_button("↑").on_hover_text(i18n::tr("Move earlier")).clicked() {
+                    if ui.small_button("Up").on_hover_text(i18n::tr("Move earlier")).clicked() {
                         changed |= shift_component(theme, component, -1);
                     }
-                    if ui.small_button("↓").on_hover_text(i18n::tr("Move later")).clicked() {
+                    if ui.small_button("Down").on_hover_text(i18n::tr("Move later")).clicked() {
                         changed |= shift_component(theme, component, 1);
                     }
                 });

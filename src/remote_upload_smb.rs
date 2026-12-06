@@ -174,7 +174,7 @@ impl Target {
     }
 
     fn run(&self, command: &str, cancelled: &AtomicBool) -> Result<(), String> {
-        self.run_bounded(command, cancelled, None)
+        self.run_bounded(command, cancelled, None, REQUEST_TIMEOUT)
     }
 
     fn run_bounded(
@@ -182,6 +182,7 @@ impl Target {
         command: &str,
         cancelled: &AtomicBool,
         max_download_bytes: Option<u64>,
+        timeout: Duration,
     ) -> Result<(), String> {
         #[cfg(test)]
         if command.starts_with("del ")
@@ -198,6 +199,8 @@ impl Target {
             .args([
                 "--max-protocol=SMB3",
                 "--option=client min protocol=SMB2_10",
+                "--timeout=120",
+                "--stderr",
             ])
             .arg("--client-protection=sign")
             .arg("--authentication-file=/dev/stdin")
@@ -232,10 +235,11 @@ impl Target {
         }
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            .stderr(Stdio::piped());
         let mut child = cmd
             .spawn()
             .map_err(|error| format!("Cannot start SMB client: {error}"))?;
+        let stderr_handle = remote_upload::read_bounded_stderr(child.stderr.take());
         // smbclient's authentication file is a kernel pipe, never disk,
         // command-line arguments or the inherited process environment.
         // Control bytes are rejected above to forbid extra auth-file fields.
@@ -251,13 +255,15 @@ impl Target {
         if let Err(error) = wrote {
             let _ = child.kill();
             let _ = child.wait();
+            let _ = stderr_handle.join();
             return Err(format!("Cannot provide SMB authentication: {error}"));
         }
         let started = Instant::now();
         loop {
-            if cancelled.load(Ordering::Relaxed) || started.elapsed() > REQUEST_TIMEOUT {
+            if cancelled.load(Ordering::Relaxed) || started.elapsed() > timeout {
                 let _ = child.kill();
                 let _ = child.wait();
+                let _ = stderr_handle.join();
                 return Err(if cancelled.load(Ordering::Relaxed) {
                     "SMB upload cancelled"
                 } else {
@@ -267,20 +273,57 @@ impl Target {
             }
             match child.try_wait() {
                 Ok(Some(status)) => {
+                    let raw = stderr_handle.join().unwrap_or_default();
                     return if status.success() {
                         Ok(())
                     } else {
-                        Err(format!("SMB server refused operation (exit {status})"))
+                        Err(smb_failure_message(
+                            &remote_upload::sanitize_stderr(&raw, &self.password),
+                            status,
+                        ))
                     };
                 }
                 Ok(None) => thread::sleep(Duration::from_millis(30)),
                 Err(error) => {
                     let _ = child.kill();
                     let _ = child.wait();
+                    let _ = stderr_handle.join();
                     return Err(format!("SMB process failed: {error}"));
                 }
             }
         }
+    }
+}
+
+fn smb_failure_message(diag: &str, status: std::process::ExitStatus) -> String {
+    for (code, friendly) in [
+        ("NT_STATUS_DISK_FULL", "SMB share is out of disk space"),
+        ("NT_STATUS_ACCESS_DENIED", "Permission denied by SMB server"),
+        (
+            "NT_STATUS_OBJECT_NAME_COLLISION",
+            "Destination file already exists on SMB server",
+        ),
+        (
+            "NT_STATUS_LOGON_FAILURE",
+            "SMB authentication failed (check username, password, domain)",
+        ),
+        (
+            "NT_STATUS_IO_TIMEOUT",
+            "SMB server timed out while reading or writing",
+        ),
+        (
+            "NT_STATUS_NOT_SUPPORTED",
+            "SMB server does not support atomic hardlink publication",
+        ),
+    ] {
+        if diag.contains(code) {
+            return format!("{friendly} ({code})");
+        }
+    }
+    if diag.is_empty() {
+        format!("SMB server refused operation (exit {status})")
+    } else {
+        format!("SMB server refused operation: {diag} (exit {status})")
     }
 }
 
@@ -290,11 +333,16 @@ fn quoted(path: &str) -> String {
 }
 
 fn put(target: &Target, local: &Path, remote: &str, cancelled: &AtomicBool) -> Result<(), String> {
-    let local = local.to_str().ok_or("Invalid snapshot path")?;
-    safe_path(local)?;
-    target.run(
-        &format!("put {} {}", quoted(local), quoted(remote)),
+    let local_str = local.to_str().ok_or("Invalid snapshot path")?;
+    safe_path(local_str)?;
+    let timeout = fs::metadata(local)
+        .map(|meta| remote_upload::transfer_timeout(meta.len()))
+        .unwrap_or(REQUEST_TIMEOUT);
+    target.run_bounded(
+        &format!("put {} {}", quoted(local_str), quoted(remote)),
         cancelled,
+        None,
+        timeout,
     )
 }
 
@@ -305,12 +353,13 @@ fn get(
     max_bytes: u64,
     cancelled: &AtomicBool,
 ) -> Result<(), String> {
-    let local = local.to_str().ok_or("Invalid verification path")?;
-    safe_path(local)?;
+    let local_str = local.to_str().ok_or("Invalid verification path")?;
+    safe_path(local_str)?;
     target.run_bounded(
-        &format!("get {} {}", quoted(remote), quoted(local)),
+        &format!("get {} {}", quoted(remote), quoted(local_str)),
         cancelled,
         Some(max_bytes),
+        remote_upload::transfer_timeout(max_bytes),
     )
 }
 

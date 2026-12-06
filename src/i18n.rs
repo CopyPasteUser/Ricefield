@@ -559,8 +559,8 @@ fn translate(language: Language, source: &'static str) -> &'static str {
         }
         "Save & use theme" => "Design speichern und verwenden",
         "Shell composer · component layout" => "Shell-Gestaltung · Komponentenlayout",
-        "Move actual toolbars between top and bottom; ↑/↓ changes the render order. Navigation is required." => {
-            "Werkzeugleisten oben oder unten anordnen; ↑/↓ ändert die Reihenfolge. Die Navigation ist erforderlich."
+        "Move actual toolbars between top and bottom; Up/Down changes the render order. Navigation is required." => {
+            "Werkzeugleisten oben oder unten anordnen; Hoch/Runter ändert die Reihenfolge. Die Navigation ist erforderlich."
         }
         "Menu bar" => "Menüleiste",
         "Tabs" => "Tabs",

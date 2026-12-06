@@ -375,22 +375,12 @@ pub fn nav_button(
 /// A responsive reflective glass-shelf dock. Only semantic actions leave this module.
 pub fn dock(ui: &mut egui::Ui, theme: &Theme, state: AquaContext) -> Option<AquaAction> {
     let mut action = None;
-    egui::Frame::new()
+    let response = egui::Frame::new()
         .fill(Color32::from_rgb(214, 244, 248))
         .stroke(Stroke::new(1.2, Color32::from_rgb(122, 204, 220)))
         .corner_radius(16)
         .inner_margin(egui::Margin::symmetric(8, 6))
         .show(ui, |ui| {
-            // Subtle glass-shelf reflection strip along the lower edge of the dock.
-            let shelf = ui.max_rect();
-            ui.painter().rect_filled(
-                Rect::from_min_max(
-                    Pos2::new(shelf.left() + 6.0, shelf.bottom() - 10.0),
-                    Pos2::new(shelf.right() - 6.0, shelf.bottom() - 2.0),
-                ),
-                6,
-                Color32::from_rgba_unmultiplied(255, 255, 255, 95),
-            );
             if ui.available_width() < 830.0 {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 5.0;
@@ -448,6 +438,18 @@ pub fn dock(ui: &mut egui::Ui, theme: &Theme, state: AquaContext) -> Option<Aqua
                 });
             }
         });
+    // Subtle glass-shelf reflection strip strictly bounded inside the shrink-wrapped dock frame.
+    let shelf = response.response.rect;
+    if shelf.width() > 16.0 && shelf.height() > 14.0 {
+        ui.painter().rect_filled(
+            Rect::from_min_max(
+                Pos2::new(shelf.left() + 8.0, shelf.bottom() - 9.0),
+                Pos2::new(shelf.right() - 8.0, shelf.bottom() - 2.0),
+            ),
+            6,
+            Color32::from_rgba_unmultiplied(255, 255, 255, 95),
+        );
+    }
     action
 }
 

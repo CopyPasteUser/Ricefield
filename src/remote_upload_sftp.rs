@@ -161,7 +161,7 @@ impl Target {
     }
 
     fn run(&self, batch: &str, cancelled: &AtomicBool) -> Result<(), String> {
-        self.run_bounded(batch, cancelled, None)
+        self.run_bounded(batch, cancelled, None, REQUEST_TIMEOUT)
     }
 
     fn run_bounded(
@@ -169,6 +169,7 @@ impl Target {
         batch: &str,
         cancelled: &AtomicBool,
         max_download_bytes: Option<u64>,
+        timeout: Duration,
     ) -> Result<(), String> {
         if cancelled.load(Ordering::Relaxed) {
             return Err("SFTP upload cancelled".into());
@@ -211,8 +212,8 @@ impl Target {
                     "-oNumberOfPasswordPrompts=0",
                     "-oConnectionAttempts=1",
                     "-oConnectTimeout=15",
-                    "-oServerAliveInterval=5",
-                    "-oServerAliveCountMax=2",
+                    "-oServerAliveInterval=15",
+                    "-oServerAliveCountMax=4",
                     "-oForwardAgent=no",
                     "-oClearAllForwardings=yes",
                 ]);
@@ -231,10 +232,11 @@ impl Target {
         }
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            .stderr(Stdio::piped());
         let mut child = cmd
             .spawn()
             .map_err(|error| format!("Cannot start SFTP: {error}"))?;
+        let stderr_handle = remote_upload::read_bounded_stderr(child.stderr.take());
         if let Err(error) = child
             .stdin
             .take()
@@ -243,13 +245,15 @@ impl Target {
         {
             let _ = child.kill();
             let _ = child.wait();
+            let _ = stderr_handle.join();
             return Err(format!("Cannot deliver SFTP command: {error}"));
         }
         let started = Instant::now();
         loop {
-            if cancelled.load(Ordering::Relaxed) || started.elapsed() > REQUEST_TIMEOUT {
+            if cancelled.load(Ordering::Relaxed) || started.elapsed() > timeout {
                 let _ = child.kill();
                 let _ = child.wait();
+                let _ = stderr_handle.join();
                 return Err(if cancelled.load(Ordering::Relaxed) {
                     "SFTP upload cancelled"
                 } else {
@@ -259,19 +263,28 @@ impl Target {
             }
             match child.try_wait() {
                 Ok(Some(status)) => {
+                    let raw = stderr_handle.join().unwrap_or_default();
                     return if status.success() {
                         Ok(())
                     } else if max_download_bytes.is_some() && status.signal() == Some(libc::SIGXFSZ)
                     {
                         Err("SFTP verification download exceeded its size limit".into())
                     } else {
-                        Err(format!("SFTP server refused operation (exit {status})"))
+                        let diag = remote_upload::sanitize_stderr(&raw, "");
+                        if diag.is_empty() {
+                            Err(format!("SFTP server refused operation (exit {status})"))
+                        } else {
+                            Err(format!(
+                                "SFTP server refused operation: {diag} (exit {status})"
+                            ))
+                        }
                     };
                 }
                 Ok(None) => thread::sleep(Duration::from_millis(30)),
                 Err(error) => {
                     let _ = child.kill();
                     let _ = child.wait();
+                    let _ = stderr_handle.join();
                     return Err(format!("SFTP process failed: {error}"));
                 }
             }
@@ -287,9 +300,14 @@ fn quoted(path: &str) -> String {
 fn put(client: &Target, source: &Path, target: &str, cancelled: &AtomicBool) -> Result<(), String> {
     let local = source.to_str().ok_or("Invalid local snapshot path")?;
     safe_ascii_path(local)?;
-    client.run(
+    let timeout = fs::metadata(source)
+        .map(|meta| remote_upload::transfer_timeout(meta.len()))
+        .unwrap_or(REQUEST_TIMEOUT);
+    client.run_bounded(
         &format!("put {} {}\n", quoted(local), quoted(target)),
         cancelled,
+        None,
+        timeout,
     )
 }
 
@@ -306,6 +324,7 @@ fn get(
         &format!("get {} {}\n", quoted(source), quoted(local)),
         cancelled,
         Some(max_bytes),
+        remote_upload::transfer_timeout(max_bytes),
     )
 }
 

@@ -244,6 +244,16 @@ pub fn remote_row(
     response
 }
 
+fn paint_sort_chevron(painter: &Painter, center: Pos2, descending: bool, color: Color32) {
+    let dy = if descending { 2.2 } else { -2.2 };
+    let tip = Pos2::new(center.x, center.y + dy);
+    let left = Pos2::new(center.x - 3.8, center.y - dy);
+    let right = Pos2::new(center.x + 3.8, center.y - dy);
+    let stroke = Stroke::new(1.4, color);
+    painter.line_segment([left, tip], stroke);
+    painter.line_segment([tip, right], stroke);
+}
+
 pub fn sort_header(
     ui: &mut egui::Ui,
     theme: &Theme,
@@ -256,12 +266,7 @@ pub fn sort_header(
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             for (key, label, fraction) in [("name", "Name", 0.80), ("size", "Size", 0.20)] {
-                let arrow = if sort_by == key {
-                    if descending { " ↓" } else { " ↑" }
-                } else {
-                    ""
-                };
-                let button = egui::Button::new(format!("{label}{arrow}"))
+                let button = egui::Button::new(label)
                     .fill(theme.palette.panel())
                     .stroke(Stroke::NONE)
                     .corner_radius(egui::CornerRadius::same(
@@ -271,7 +276,16 @@ pub fn sort_header(
                             5
                         },
                     ));
-                if ui.add_sized([available * fraction, 27.0], button).clicked() {
+                let response = ui.add_sized([available * fraction, 27.0], button);
+                if sort_by == key {
+                    paint_sort_chevron(
+                        ui.painter(),
+                        Pos2::new(response.rect.right() - 12.0, response.rect.center().y),
+                        descending,
+                        theme.palette.accent(),
+                    );
+                }
+                if response.clicked() {
                     change_sort = Some(key);
                 }
             }
@@ -303,47 +317,32 @@ pub fn sort_header(
                 } else {
                     available * portion
                 };
-                let arrow = if sort_by == key {
-                    if descending { " v" } else { " ^" }
+                let display = if theme.shell_kind() == ShellKind::Finder && key == "type" {
+                    "Kind"
                 } else {
-                    ""
+                    label
                 };
                 let response = ui.add_sized(
                     [width.max(1.0), 25.0],
-                    egui::Button::new(format!(
-                        "{}{arrow}",
-                        if theme.shell_kind() == ShellKind::Finder && key == "type" {
-                            "Kind"
-                        } else {
-                            label
-                        }
-                    ))
-                    .fill(
-                        if matches!(
-                            theme.shell_kind(),
-                            ShellKind::Ribbon
-                                | ShellKind::Aqua
-                                | ShellKind::Finder
-                                | ShellKind::Chromeos
-                        ) {
-                            theme.palette.panel()
-                        } else {
-                            Color32::from_rgb(247, 250, 253)
-                        },
-                    )
-                    .stroke(if theme.shell_kind() == ShellKind::Chromeos {
-                        Stroke::NONE
-                    } else {
-                        Stroke::new(0.6, theme.palette.border())
-                    })
-                    .corner_radius(
-                        if theme.shell_kind() == ShellKind::Chromeos {
-                            egui::CornerRadius::same(6)
-                        } else {
-                            egui::CornerRadius::ZERO
-                        },
-                    ),
+                    egui::Button::new(display)
+                        .fill(
+                            if matches!(theme.shell_kind(), ShellKind::Ribbon | ShellKind::Finder) {
+                                theme.palette.panel()
+                            } else {
+                                Color32::from_rgb(247, 250, 253)
+                            },
+                        )
+                        .stroke(Stroke::new(0.6, theme.palette.border()))
+                        .corner_radius(egui::CornerRadius::ZERO),
                 );
+                if sort_by == key {
+                    paint_sort_chevron(
+                        ui.painter(),
+                        Pos2::new(response.rect.right() - 12.0, response.rect.center().y),
+                        descending,
+                        theme.palette.muted(),
+                    );
+                }
                 if response.on_hover_text(format!("Sort by {label}")).clicked() {
                     change_sort = Some(key);
                 }
@@ -351,12 +350,13 @@ pub fn sort_header(
         });
         return change_sort;
     }
-    let luna = theme.shell_kind() == ShellKind::Luna;
+    let classic = theme.shell_kind() == ShellKind::Classic;
+    let four_col = matches!(theme.shell_kind(), ShellKind::Luna | ShellKind::Classic);
     let widths = [0.49, 0.13, 0.16, 0.22];
     let available = ui.available_width();
-    let compact_luna = luna && available < 420.0;
+    let compact_cols = four_col && available < 420.0;
     ui.horizontal(|ui| {
-        if luna {
+        if four_col {
             ui.spacing_mut().item_spacing.x = 0.0;
         }
         for (index, (key, label)) in [
@@ -368,19 +368,29 @@ pub fn sort_header(
         .into_iter()
         .enumerate()
         {
-            if compact_luna && index > 0 {
+            if compact_cols && index > 0 {
                 continue;
             }
-            let caption = if !luna && sort_by == key {
+            let caption = if !four_col && sort_by == key {
                 format!("{label} ({})", if descending { "desc" } else { "asc" })
             } else {
                 label.to_owned()
             };
             let button = egui::Button::new(caption);
-            let response = if luna {
-                ui.add_sized(
+            let response = if four_col {
+                let fill = if classic {
+                    Color32::from_rgb(212, 208, 200)
+                } else {
+                    Color32::from_rgb(240, 239, 233)
+                };
+                let border = if classic {
+                    Color32::from_rgb(128, 128, 128)
+                } else {
+                    Color32::from_rgb(184, 186, 194)
+                };
+                let resp = ui.add_sized(
                     [
-                        if compact_luna {
+                        if compact_cols {
                             available
                         } else {
                             (available * widths[index]).max(40.0)
@@ -388,10 +398,30 @@ pub fn sort_header(
                         23.0,
                     ],
                     button
-                        .fill(Color32::from_rgb(240, 239, 233))
-                        .stroke(Stroke::new(1.0, Color32::from_rgb(184, 186, 194)))
+                        .fill(fill)
+                        .stroke(Stroke::new(1.0, border))
                         .corner_radius(egui::CornerRadius::ZERO),
-                )
+                );
+                if classic {
+                    let r = resp.rect.shrink(0.5);
+                    ui.painter().line_segment(
+                        [r.left_top(), r.right_top()],
+                        Stroke::new(1.0, Color32::WHITE),
+                    );
+                    ui.painter().line_segment(
+                        [r.left_top(), r.left_bottom()],
+                        Stroke::new(1.0, Color32::WHITE),
+                    );
+                }
+                if sort_by == key {
+                    paint_sort_chevron(
+                        ui.painter(),
+                        Pos2::new(resp.rect.right() - 12.0, resp.rect.center().y),
+                        descending,
+                        theme.palette.muted(),
+                    );
+                }
+                resp
             } else {
                 ui.add(button.small())
             };
@@ -668,7 +698,8 @@ fn paint_file_cell(
             | ShellKind::Chromeos
     ) && !visual.grid;
     let compact_explorer = explorer_list && rect.width() < 470.0;
-    let compact_luna = theme.shell_kind() == ShellKind::Luna && rect.width() < 420.0;
+    let compact_luna =
+        matches!(theme.shell_kind(), ShellKind::Luna | ShellKind::Classic) && rect.width() < 420.0;
     let name = if visual.grid {
         shorten(&file.name(), 22)
     } else if compact_luna || compact_explorer {
@@ -727,7 +758,9 @@ fn paint_file_cell(
                     theme.palette.muted(),
                 );
             }
-        } else if theme.shell_kind() == ShellKind::Luna && !compact_luna {
+        } else if matches!(theme.shell_kind(), ShellKind::Luna | ShellKind::Classic)
+            && !compact_luna
+        {
             let size = if file.is_dir {
                 String::new()
             } else {

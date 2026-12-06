@@ -512,24 +512,33 @@ impl Theme {
 
     pub fn apply(&self, context: &egui::Context) {
         let mut visuals = egui::Visuals::light();
+        let panel = self.palette.panel();
+        let luma = (u16::from(panel.r()) + u16::from(panel.g()) + u16::from(panel.b())) / 3;
+        visuals.extreme_bg_color = if luma < 128 {
+            self.palette.background()
+        } else {
+            Color32::WHITE
+        };
         visuals.panel_fill = self.palette.panel();
         visuals.window_fill = self.palette.panel();
+        visuals.window_stroke = egui::Stroke::new(1.0, self.palette.border());
         visuals.override_text_color = Some(self.palette.text());
         visuals.selection.bg_fill = self.palette.selection();
         visuals.selection.stroke.color = self.palette.accent();
         visuals.widgets.noninteractive.bg_fill = self.palette.background();
         visuals.widgets.noninteractive.fg_stroke.color = self.palette.text();
-        visuals.widgets.noninteractive.bg_stroke.color = self.palette.border();
+        visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, self.palette.border());
         visuals.widgets.inactive.bg_fill = self.palette.background();
         visuals.widgets.inactive.weak_bg_fill = self.palette.background();
-        visuals.widgets.inactive.bg_stroke.color = self.palette.border();
+        visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, self.palette.border());
         visuals.widgets.inactive.fg_stroke.color = self.palette.text();
         visuals.widgets.hovered.bg_fill = self.palette.selection();
         visuals.widgets.hovered.weak_bg_fill = self.palette.selection();
-        visuals.widgets.hovered.bg_stroke.color = self.palette.accent();
+        visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, self.palette.accent());
         visuals.widgets.hovered.fg_stroke.color = self.palette.text();
         visuals.widgets.active.bg_fill = self.palette.selection();
         visuals.widgets.active.weak_bg_fill = self.palette.selection();
+        visuals.widgets.active.bg_stroke = egui::Stroke::new(1.2, self.palette.accent());
         visuals.widgets.active.fg_stroke.color = self.palette.accent();
         visuals.widgets.open.bg_fill = self.palette.selection();
         visuals.widgets.open.weak_bg_fill = self.palette.selection();

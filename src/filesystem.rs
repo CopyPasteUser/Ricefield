@@ -1561,24 +1561,58 @@ fn occupied(path: &Path) -> io::Result<bool> {
 #[cfg(target_os = "linux")]
 pub(crate) fn rename_without_overwrite(source: &Path, destination: &Path) -> io::Result<()> {
     use std::{ffi::CString, os::unix::ffi::OsStrExt};
-    let source = CString::new(source.as_os_str().as_bytes()).map_err(|_| invalid_name())?;
-    let destination =
+    let source_c = CString::new(source.as_os_str().as_bytes()).map_err(|_| invalid_name())?;
+    let destination_c =
         CString::new(destination.as_os_str().as_bytes()).map_err(|_| invalid_name())?;
     // Linux renameat2 RENAME_NOREPLACE is atomic, including broken symlinks.
     let result = unsafe {
         libc::renameat2(
             libc::AT_FDCWD,
-            source.as_ptr(),
+            source_c.as_ptr(),
             libc::AT_FDCWD,
-            destination.as_ptr(),
+            destination_c.as_ptr(),
             libc::RENAME_NOREPLACE,
         )
     };
     if result == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
+        return Ok(());
     }
+    let error = io::Error::last_os_error();
+    if matches!(
+        error.raw_os_error(),
+        Some(libc::EINVAL) | Some(libc::EOPNOTSUPP) | Some(libc::ENOSYS)
+    ) && let Ok(meta) = fs::symlink_metadata(source)
+        && !meta.is_dir()
+        && !meta.file_type().is_symlink()
+    {
+        // Mounts such as CIFS/FUSE/exFAT may lack RENAME_NOREPLACE while
+        // still supporting atomic exclusive hard_link on regular files.
+        match fs::hard_link(source, destination) {
+            Ok(()) => {
+                fs::remove_file(source)?;
+                return Ok(());
+            }
+            Err(link_err) if link_err.kind() == io::ErrorKind::AlreadyExists => {
+                return Err(link_err);
+            }
+            Err(link_err)
+                if matches!(
+                    link_err.raw_os_error(),
+                    Some(libc::EOPNOTSUPP)
+                        | Some(libc::EPERM)
+                        | Some(libc::EINVAL)
+                        | Some(libc::EXDEV)
+                ) =>
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "This mount does not support atomic no-overwrite rename; copy refused to protect existing files",
+                ));
+            }
+            Err(link_err) => return Err(link_err),
+        }
+    }
+    Err(error)
 }
 
 /// Exchange two existing directory entries atomically. Unlike temporary-name
@@ -2743,7 +2777,7 @@ fn perform_with_progress_and_items(
                 let result = (|| {
                     transfer.check()?;
                     ensure_same_source(path, snapshot)?;
-                    trash::delete(path).map_err(io::Error::other)
+                    trash::delete(path).map_err(format_trash_error)
                 })();
                 match result {
                     Ok(()) => on_item(ItemUpdate::new(index, ItemState::Completed, None)),
@@ -3881,6 +3915,32 @@ fn stage_and_publish(
     stage_and_publish_with_journal(source, destination, verify, transfer, None)
 }
 
+fn format_trash_error(error: trash::Error) -> io::Error {
+    let message = match &error {
+        trash::Error::TargetedRoot => "Filesystem root cannot be moved to Trash".to_owned(),
+        trash::Error::CouldNotAccess { target } => {
+            format!("Cannot access {} while moving to Trash", target)
+        }
+        trash::Error::FileSystem { path, source } => {
+            if source.raw_os_error() == Some(libc::EACCES)
+                || source.raw_os_error() == Some(libc::EPERM)
+            {
+                format!(
+                    "Permission denied moving {} to Trash (this drive or folder may not support a Trash directory)",
+                    path.display()
+                )
+            } else {
+                format!(
+                    "Cannot move {} to Trash on this filesystem: {source}",
+                    path.display()
+                )
+            }
+        }
+        other => format!("Cannot move item to Trash: {other}"),
+    };
+    io::Error::other(message)
+}
+
 fn stage_and_publish_with_journal(
     source: &Path,
     destination: &Path,
@@ -3888,6 +3948,27 @@ fn stage_and_publish_with_journal(
     transfer: &mut Transfer<'_>,
     journal: Option<&mut Journal>,
 ) -> io::Result<()> {
+    if !verify && journal.is_none() {
+        let mut copy_sync = |dir: &Path| match sync_directory(dir) {
+            Err(error)
+                if matches!(
+                    error.raw_os_error(),
+                    Some(libc::EINVAL) | Some(libc::EOPNOTSUPP)
+                ) =>
+            {
+                Ok(())
+            }
+            other => other,
+        };
+        return stage_and_publish_with_sync(
+            source,
+            destination,
+            verify,
+            transfer,
+            journal,
+            &mut copy_sync,
+        );
+    }
     stage_and_publish_with_sync(
         source,
         destination,
@@ -3945,7 +4026,14 @@ fn stage_and_publish_with_sync(
     let result = (|| {
         let original = fs::symlink_metadata(source)?;
         transfer.phase = "Copying";
-        copy_tree(source, &staged, 0, transfer, &mut CopyContext::default())?;
+        copy_tree(
+            source,
+            &staged,
+            0,
+            verify,
+            transfer,
+            &mut CopyContext::default(),
+        )?;
         if verify {
             transfer.phase = "Verifying";
             transfer.report(source);
@@ -4256,10 +4344,18 @@ struct CopyContext {
     hardlinks: BTreeMap<(u64, u64), (PathBuf, fs::Metadata)>,
 }
 
+fn mount_lacks_metadata_support(error: &io::Error) -> bool {
+    matches!(
+        error.raw_os_error(),
+        Some(libc::EOPNOTSUPP) | Some(libc::EPERM) | Some(libc::EINVAL) | Some(libc::EROFS)
+    )
+}
+
 fn copy_tree(
     source: &Path,
     destination: &Path,
     depth: usize,
+    strict_metadata: bool,
     transfer: &mut Transfer<'_>,
     context: &mut CopyContext,
 ) -> io::Result<()> {
@@ -4278,11 +4374,11 @@ fn copy_tree(
             ensure_same_source(source, &metadata)?;
             std::os::unix::fs::symlink(target, destination)?;
             #[cfg(target_os = "linux")]
-            preserve_available_owner(destination, &metadata)?;
+            preserve_available_owner(destination, &metadata, strict_metadata)?;
             #[cfg(target_os = "linux")]
-            copy_user_xattrs(source, destination, false)?;
+            copy_user_xattrs(source, destination, false, strict_metadata)?;
             #[cfg(target_os = "linux")]
-            preserve_symlink_times(destination, &metadata)?;
+            preserve_symlink_times(destination, &metadata, strict_metadata)?;
             ensure_same_source(source, &metadata)?;
             transfer.advance(metadata.len(), source);
             return Ok(());
@@ -4306,6 +4402,7 @@ fn copy_tree(
                     &item.path(),
                     &destination.join(item.file_name()),
                     depth + 1,
+                    strict_metadata,
                     transfer,
                     context,
                 )?;
@@ -4313,17 +4410,33 @@ fn copy_tree(
             ensure_same_source(source, &metadata)?;
             let output = File::open(destination)?;
             #[cfg(target_os = "linux")]
-            preserve_available_owner(destination, &metadata)?;
+            preserve_available_owner(destination, &metadata, strict_metadata)?;
             #[cfg(target_os = "linux")]
-            copy_user_xattrs(source, destination, true)?;
+            copy_user_xattrs(source, destination, true, strict_metadata)?;
             // Installing read-only source permissions first could prevent us
             // from writing otherwise accessible user.* metadata.
-            output.set_permissions(metadata.permissions())?;
+            if let Err(error) = output.set_permissions(metadata.permissions())
+                && (strict_metadata || !mount_lacks_metadata_support(&error))
+            {
+                return Err(error);
+            }
             #[cfg(target_os = "linux")]
-            copy_posix_acls(source, destination)?;
-            output.set_times(source_times(&metadata))?;
+            copy_posix_acls(source, destination, strict_metadata)?;
+            if let Err(error) = output.set_times(source_times(&metadata))
+                && (strict_metadata || !mount_lacks_metadata_support(&error))
+            {
+                return Err(error);
+            }
             ensure_same_source(source, &metadata)?;
-            output.sync_all()?;
+            if let Err(error) = output.sync_all()
+                && (strict_metadata
+                    || !matches!(
+                        error.raw_os_error(),
+                        Some(libc::EINVAL) | Some(libc::EOPNOTSUPP)
+                    ))
+            {
+                return Err(error);
+            }
             Ok(())
         })()
     } else if metadata.is_file() {
@@ -4367,13 +4480,21 @@ fn copy_tree(
             ensure_same_source_metadata(&metadata, &input.metadata()?)?;
             ensure_same_source(source, &metadata)?;
             #[cfg(target_os = "linux")]
-            preserve_available_owner(destination, &metadata)?;
+            preserve_available_owner(destination, &metadata, strict_metadata)?;
             #[cfg(target_os = "linux")]
-            copy_user_xattrs(source, destination, true)?;
-            output.set_permissions(metadata.permissions())?;
+            copy_user_xattrs(source, destination, true, strict_metadata)?;
+            if let Err(error) = output.set_permissions(metadata.permissions())
+                && (strict_metadata || !mount_lacks_metadata_support(&error))
+            {
+                return Err(error);
+            }
             #[cfg(target_os = "linux")]
-            copy_posix_acls(source, destination)?;
-            output.set_times(source_times(&metadata))?;
+            copy_posix_acls(source, destination, strict_metadata)?;
+            if let Err(error) = output.set_times(source_times(&metadata))
+                && (strict_metadata || !mount_lacks_metadata_support(&error))
+            {
+                return Err(error);
+            }
             ensure_same_source(source, &metadata)?;
             output.sync_all()?;
             Ok(())
@@ -4400,7 +4521,11 @@ fn copy_tree(
 /// owned by somebody else; a cross-device Move additionally runs strict
 /// metadata verification and refuses to delete that source on mismatch.
 #[cfg(target_os = "linux")]
-fn preserve_available_owner(destination: &Path, source: &fs::Metadata) -> io::Result<()> {
+fn preserve_available_owner(
+    destination: &Path,
+    source: &fs::Metadata,
+    strict_metadata: bool,
+) -> io::Result<()> {
     use std::os::unix::fs::MetadataExt;
 
     let existing = fs::symlink_metadata(destination)?;
@@ -4422,7 +4547,9 @@ fn preserve_available_owner(destination: &Path, source: &fs::Metadata) -> io::Re
         return Ok(());
     }
     let error = io::Error::last_os_error();
-    if matches!(error.raw_os_error(), Some(libc::EPERM) | Some(libc::EACCES)) {
+    if matches!(error.raw_os_error(), Some(libc::EPERM) | Some(libc::EACCES))
+        || (!strict_metadata && mount_lacks_metadata_support(&error))
+    {
         return Ok(());
     }
     Err(error)
@@ -4434,7 +4561,7 @@ fn preserve_available_owner(destination: &Path, source: &fs::Metadata) -> io::Re
 /// Also discard any default/access ACL inherited from the staging directory
 /// when the original has no matching ACL.
 #[cfg(target_os = "linux")]
-fn copy_posix_acls(source: &Path, destination: &Path) -> io::Result<()> {
+fn copy_posix_acls(source: &Path, destination: &Path, strict_metadata: bool) -> io::Result<()> {
     const ACL_NAMES: [&[u8]; 2] = [b"system.posix_acl_access", b"system.posix_acl_default"];
     // Filesystems with no xattr support cannot store POSIX ACLs either.
     // Match copy_user_xattrs' existing behavior for those mounts rather than
@@ -4462,12 +4589,20 @@ fn copy_posix_acls(source: &Path, destination: &Path) -> io::Result<()> {
                 )
             };
             if status != 0 {
-                return Err(io::Error::last_os_error());
+                let error = io::Error::last_os_error();
+                if !strict_metadata && mount_lacks_metadata_support(&error) {
+                    return Ok(());
+                }
+                return Err(error);
             }
         } else if destination_names.contains(name) {
             let status = unsafe { libc::removexattr(path.as_ptr(), key.as_ptr()) };
             if status != 0 {
-                return Err(io::Error::last_os_error());
+                let error = io::Error::last_os_error();
+                if !strict_metadata && mount_lacks_metadata_support(&error) {
+                    return Ok(());
+                }
+                return Err(error);
             }
         }
     }
@@ -4477,7 +4612,11 @@ fn copy_posix_acls(source: &Path, destination: &Path) -> io::Result<()> {
 /// utimensat with AT_SYMLINK_NOFOLLOW applies the original timestamps to the
 /// link inode rather than accidentally mutating its target (which may be absent).
 #[cfg(target_os = "linux")]
-fn preserve_symlink_times(destination: &Path, metadata: &fs::Metadata) -> io::Result<()> {
+fn preserve_symlink_times(
+    destination: &Path,
+    metadata: &fs::Metadata,
+    strict_metadata: bool,
+) -> io::Result<()> {
     use std::os::unix::fs::MetadataExt;
 
     let destination = CString::new(destination.as_os_str().as_bytes())
@@ -4501,7 +4640,11 @@ fn preserve_symlink_times(destination: &Path, metadata: &fs::Metadata) -> io::Re
         )
     };
     if status == -1 {
-        return Err(io::Error::last_os_error());
+        let error = io::Error::last_os_error();
+        if !strict_metadata && mount_lacks_metadata_support(&error) {
+            return Ok(());
+        }
+        return Err(error);
     }
     Ok(())
 }
@@ -4511,7 +4654,12 @@ fn preserve_symlink_times(destination: &Path, metadata: &fs::Metadata) -> io::Re
 /// the staged copy, leaving the source untouched. ACL/security namespaces
 /// still require a separate, privilege-aware implementation.
 #[cfg(target_os = "linux")]
-fn copy_user_xattrs(source: &Path, destination: &Path, follow: bool) -> io::Result<()> {
+fn copy_user_xattrs(
+    source: &Path,
+    destination: &Path,
+    follow: bool,
+    strict_metadata: bool,
+) -> io::Result<()> {
     const MAX_NAMES: usize = 64 * 1024;
     const MAX_VALUE: usize = 1024 * 1024;
     let left = CString::new(source.as_os_str().as_bytes())
@@ -4614,7 +4762,11 @@ fn copy_user_xattrs(source: &Path, destination: &Path, follow: bool) -> io::Resu
             }
         };
         if written != 0 {
-            return Err(io::Error::last_os_error());
+            let error = io::Error::last_os_error();
+            if !strict_metadata && mount_lacks_metadata_support(&error) {
+                return Ok(());
+            }
+            return Err(error);
         }
     }
     Ok(())
@@ -5758,9 +5910,17 @@ mod tests {
             phase: "Copying",
         };
         let mut context = CopyContext::default();
-        copy_tree(&first, &staged_first, 0, &mut transfer, &mut context).unwrap();
+        copy_tree(&first, &staged_first, 0, true, &mut transfer, &mut context).unwrap();
         fs::write(&second, b"different data").unwrap();
-        let error = copy_tree(&second, &staged_second, 0, &mut transfer, &mut context).unwrap_err();
+        let error = copy_tree(
+            &second,
+            &staged_second,
+            0,
+            true,
+            &mut transfer,
+            &mut context,
+        )
+        .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         assert_eq!(fs::read(&staged_first).unwrap(), b"original bytes");
         assert!(!staged_second.exists());
@@ -6158,7 +6318,7 @@ mod tests {
             .set_times(FileTimes::new().set_accessed(desired).set_modified(desired))
             .unwrap();
         symlink("missing-target", &source).unwrap();
-        preserve_symlink_times(&source, &fs::metadata(&timestamp_fixture).unwrap()).unwrap();
+        preserve_symlink_times(&source, &fs::metadata(&timestamp_fixture).unwrap(), true).unwrap();
         let before = fs::symlink_metadata(&source).unwrap();
 
         perform(&Action::Copy {

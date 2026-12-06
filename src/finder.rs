@@ -453,7 +453,7 @@ fn paint_toolbar_icon(p: &Painter, c: Pos2, glyph: ToolbarGlyph, ink: Color32, f
 
 fn more_menu(ui: &mut egui::Ui, state: FinderContext, chosen: &mut Option<FinderAction>) {
     ui.menu_button("More", |ui| {
-        for group in [
+        for (index, group) in [
             &[
                 FinderAction::Up,
                 FinderAction::Refresh,
@@ -480,15 +480,25 @@ fn more_menu(ui: &mut egui::Ui, state: FinderContext, chosen: &mut Option<Finder
                 FinderAction::Connect,
                 FinderAction::Transfers,
             ][..],
-        ] {
-            for &action in group {
-                let button = egui::Button::new(state.label(action)).selected(state.active(action));
+        ]
+        .iter()
+        .enumerate()
+        {
+            if index > 0 {
+                ui.separator();
+            }
+            for &action in *group {
+                let selected = state.active(action)
+                    && !matches!(
+                        action,
+                        FinderAction::Sidebar | FinderAction::Hidden | FinderAction::Tools
+                    );
+                let button = egui::Button::new(state.label(action)).selected(selected);
                 if ui.add_enabled(state.enabled(action), button).clicked() {
                     *chosen = Some(action);
                     ui.close();
                 }
             }
-            ui.separator();
         }
     });
 }

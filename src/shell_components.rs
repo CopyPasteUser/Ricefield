@@ -354,7 +354,7 @@ pub fn luna_link_response(
                     .color(if enabled {
                         Color32::from_rgb(24, 68, 155)
                     } else {
-                        Color32::from_rgb(130, 143, 167)
+                        Color32::from_rgb(90, 108, 140)
                     })
                     .size(12.0),
             )
@@ -452,8 +452,11 @@ pub fn command_bar(ui: &mut egui::Ui, theme: &Theme, has_selection: bool) -> Opt
 
 #[derive(Clone, Copy)]
 pub enum AeroNavIcon {
+    Home,
+    Folder,
     Favorite,
     Library,
+    Computer,
     Network,
     Trash,
 }
@@ -505,6 +508,50 @@ pub fn aero_sidebar_response(
     }
     let point = |x: f32, y: f32| Pos2::new(rect.left() + x, rect.top() + y);
     match icon {
+        AeroNavIcon::Home => {
+            painter.line_segment(
+                [point(7.5, 13.0), point(14.0, 7.0)],
+                Stroke::new(1.8, Color32::from_rgb(47, 114, 182)),
+            );
+            painter.line_segment(
+                [point(14.0, 7.0), point(20.5, 13.0)],
+                Stroke::new(1.8, Color32::from_rgb(47, 114, 182)),
+            );
+            painter.rect_filled(
+                Rect::from_min_max(point(10.0, 12.5), point(18.0, 19.5)),
+                1,
+                Color32::from_rgb(232, 238, 246),
+            );
+            painter.rect_stroke(
+                Rect::from_min_max(point(10.0, 12.5), point(18.0, 19.5)),
+                1,
+                Stroke::new(1.0, Color32::from_rgb(74, 123, 174)),
+                egui::StrokeKind::Inside,
+            );
+            painter.rect_filled(
+                Rect::from_min_max(point(13.0, 15.0), point(15.5, 19.5)),
+                0,
+                Color32::from_rgb(199, 138, 52),
+            );
+        }
+        AeroNavIcon::Folder => {
+            painter.rect_filled(
+                Rect::from_min_max(point(8.0, 8.0), point(13.5, 10.5)),
+                1,
+                Color32::from_rgb(218, 166, 56),
+            );
+            painter.rect_filled(
+                Rect::from_min_max(point(7.5, 10.0), point(20.5, 19.0)),
+                1.5,
+                Color32::from_rgb(245, 200, 88),
+            );
+            painter.rect_stroke(
+                Rect::from_min_max(point(7.5, 10.0), point(20.5, 19.0)),
+                1.5,
+                Stroke::new(0.9, Color32::from_rgb(184, 132, 34)),
+                egui::StrokeKind::Inside,
+            );
+        }
         AeroNavIcon::Favorite => {
             painter.circle_filled(point(14.0, 13.0), 6.5, Color32::from_rgb(228, 171, 49));
             painter.circle_filled(point(12.5, 11.0), 2.5, Color32::from_rgb(255, 239, 155));
@@ -525,6 +572,20 @@ pub fn aero_sidebar_response(
                     Stroke::new(1.0, Color32::WHITE),
                 );
             }
+        }
+        AeroNavIcon::Computer => {
+            let screen = Rect::from_min_max(point(7.5, 7.5), point(20.5, 16.5));
+            painter.rect_filled(screen, 1.5, Color32::from_rgb(138, 193, 238));
+            painter.rect_stroke(
+                screen,
+                1.5,
+                Stroke::new(1.1, Color32::from_rgb(66, 98, 134)),
+                egui::StrokeKind::Inside,
+            );
+            painter.line_segment(
+                [point(12.0, 18.5), point(16.0, 18.5)],
+                Stroke::new(1.8, Color32::from_rgb(86, 104, 126)),
+            );
         }
         AeroNavIcon::Network => {
             painter.line_segment(

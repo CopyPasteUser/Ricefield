@@ -421,7 +421,7 @@ pub fn ribbon(
                             if index > 0 {
                                 ui.separator();
                             }
-                            ui.vertical_centered(|ui| {
+                            ui.vertical(|ui| {
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing.x = 1.0;
                                     for &command in commands {
@@ -430,10 +430,14 @@ pub fn ribbon(
                                         }
                                     }
                                 });
-                                ui.label(
-                                    egui::RichText::new(heading)
-                                        .size(10.5)
-                                        .color(theme.palette.muted()),
+                                let group_w = (commands.len() as f32) * 73.0;
+                                ui.add_sized(
+                                    [group_w.max(48.0), 15.0],
+                                    egui::Label::new(
+                                        egui::RichText::new(heading)
+                                            .size(10.5)
+                                            .color(theme.palette.muted()),
+                                    ),
                                 );
                             });
                         }

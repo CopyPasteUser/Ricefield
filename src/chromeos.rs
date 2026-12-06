@@ -389,10 +389,15 @@ fn more_menu(ui: &mut egui::Ui, state: FilesContext, selected: &mut Option<Files
                 ui.separator();
             }
             for &action in *group {
+                let is_selected = state.active(action)
+                    && !matches!(
+                        action,
+                        FilesAction::Sidebar | FilesAction::Hidden | FilesAction::Tools
+                    );
                 if ui
                     .add_enabled(
                         state.enabled(action),
-                        egui::Button::new(state.label(action)).selected(state.active(action)),
+                        egui::Button::new(state.label(action)).selected(is_selected),
                     )
                     .clicked()
                 {

@@ -204,7 +204,7 @@ pub fn toolbar(ui: &mut egui::Ui, state: ClassicContext) -> Option<ClassicAction
                 }
                 ui.menu_button("Views", |ui| {
                     ui.set_min_width(170.0);
-                    for group in [
+                    for (index, group) in [
                         &[
                             ClassicAction::Grid,
                             ClassicAction::List,
@@ -229,13 +229,26 @@ pub fn toolbar(ui: &mut egui::Ui, state: ClassicContext) -> Option<ClassicAction
                             ClassicAction::Transfers,
                             ClassicAction::Tools,
                         ][..],
-                    ] {
-                        for &action in group {
+                    ]
+                    .iter()
+                    .enumerate()
+                    {
+                        if index > 0 {
+                            ui.separator();
+                        }
+                        for &action in *group {
+                            let is_selected = state.active(action)
+                                && !matches!(
+                                    action,
+                                    ClassicAction::Sidebar
+                                        | ClassicAction::Hidden
+                                        | ClassicAction::Tools
+                                        | ClassicAction::Favorites
+                                );
                             if ui
                                 .add_enabled(
                                     state.enabled(action),
-                                    egui::Button::new(state.label(action))
-                                        .selected(state.active(action)),
+                                    egui::Button::new(state.label(action)).selected(is_selected),
                                 )
                                 .clicked()
                             {
@@ -243,7 +256,6 @@ pub fn toolbar(ui: &mut egui::Ui, state: ClassicContext) -> Option<ClassicAction
                                 ui.close();
                             }
                         }
-                        ui.separator();
                     }
                 });
             });
