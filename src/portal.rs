@@ -8,10 +8,7 @@ use std::{
     os::unix::fs::OpenOptionsExt,
     path::Path,
 };
-use zbus::{
-    blocking::{Connection, Proxy},
-    zvariant::{Fd, OwnedObjectPath, Value},
-};
+use zbus::{Connection, Fd, OwnedObjectPath, Proxy, Variant};
 
 const PORTAL_BUS: &str = "org.freedesktop.portal.Desktop";
 const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
@@ -43,23 +40,31 @@ fn local_target(path: &Path) -> Result<File, String> {
 /// OpenFile and its `ask=true` option require OpenURI interface version 3.
 pub fn choose_application(path: &Path) -> Result<(), String> {
     let file = local_target(path)?;
-    let connection = Connection::session()
-        .map_err(|error| format!("Desktop session bus unavailable: {error}"))?;
-    let proxy = Proxy::new(&connection, PORTAL_BUS, PORTAL_PATH, OPEN_URI)
-        .map_err(|error| format!("Cannot contact desktop portal: {error}"))?;
-    let version: u32 = proxy
-        .get_property("version")
-        .map_err(|error| format!("Cannot read desktop portal version: {error}"))?;
-    if version < 3 {
-        return Err("The installed desktop portal does not support choosing an application".into());
-    }
-    let mut options = HashMap::<&str, Value<'_>>::new();
-    options.insert("ask", Value::Bool(true));
-    let fd = Fd::from(&file);
-    let _: OwnedObjectPath = proxy
-        .call("OpenFile", &("", fd, options))
-        .map_err(|error| format!("The desktop portal refused the app chooser: {error}"))?;
-    Ok(())
+    zbus::block_on(async {
+        let connection = Connection::session()
+            .await
+            .map_err(|error| format!("Desktop session bus unavailable: {error}"))?;
+        let proxy = Proxy::new(&connection, PORTAL_BUS, PORTAL_PATH, OPEN_URI)
+            .await
+            .map_err(|error| format!("Cannot contact desktop portal: {error}"))?;
+        let version: u32 = proxy
+            .get_property("version")
+            .await
+            .map_err(|error| format!("Cannot read desktop portal version: {error}"))?;
+        if version < 3 {
+            return Err(
+                "The installed desktop portal does not support choosing an application".into(),
+            );
+        }
+        let mut options = HashMap::<&str, Variant<'_>>::new();
+        options.insert("ask", Variant::Bool(true));
+        let fd = Fd::from(&file);
+        let _: OwnedObjectPath = proxy
+            .call("OpenFile", &("", fd, options))
+            .await
+            .map_err(|error| format!("The desktop portal refused the app chooser: {error}"))?;
+        Ok(())
+    })
 }
 
 #[cfg(test)]

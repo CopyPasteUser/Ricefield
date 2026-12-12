@@ -14,11 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use zbus::{
-    blocking::{Connection, Proxy},
-    fdo::ManagedObjects,
-    zvariant::{OwnedValue, Value},
-};
+use zbus::{Connection, OwnedObjectPath, OwnedVariant, Proxy, Variant, fdo::ManagedObjects};
 
 const SERVICE: &str = "org.freedesktop.UDisks2";
 const ROOT: &str = "/org/freedesktop/UDisks2";
@@ -85,14 +81,17 @@ fn discover() -> Result<Vec<DeviceVolume>, zbus::Error> {
 }
 
 fn discover_objects() -> Result<ManagedObjects, zbus::Error> {
-    let connection = Connection::system()?;
-    let proxy = Proxy::new(
-        &connection,
-        SERVICE,
-        ROOT,
-        "org.freedesktop.DBus.ObjectManager",
-    )?;
-    proxy.call("GetManagedObjects", &())
+    zbus::block_on(async {
+        let connection = Connection::system().await?;
+        let proxy = Proxy::new(
+            &connection,
+            SERVICE,
+            ROOT,
+            "org.freedesktop.DBus.ObjectManager",
+        )
+        .await?;
+        proxy.call("GetManagedObjects", &()).await
+    })
 }
 
 fn block_path_is_valid(path: &str) -> bool {
@@ -113,9 +112,9 @@ fn object_path_is_valid(path: &str, prefix: &str) -> bool {
     })
 }
 
-fn property<T>(values: &HashMap<String, OwnedValue>, key: &str) -> Option<T>
+fn property<T>(values: &HashMap<String, OwnedVariant>, key: &str) -> Option<T>
 where
-    T: TryFrom<OwnedValue>,
+    T: TryFrom<OwnedVariant>,
 {
     T::try_from(values.get(key)?.try_clone().ok()?).ok()
 }
@@ -134,7 +133,7 @@ fn parse_mount_path(bytes: &[u8]) -> Option<PathBuf> {
 fn encrypted_backing_drive(
     objects: &ManagedObjects,
     cleartext_path: &str,
-) -> Option<zbus::zvariant::OwnedObjectPath> {
+) -> Option<OwnedObjectPath> {
     for (path, interfaces) in objects {
         if !block_path_is_valid(path.as_str()) {
             continue;
@@ -147,14 +146,14 @@ fn encrypted_backing_drive(
         };
         if property::<bool>(block, "HintIgnore").unwrap_or(true)
             || property::<String>(block, "IdUsage").as_deref() != Some("crypto")
-            || property::<zbus::zvariant::OwnedObjectPath>(encrypted, "CleartextDevice")
+            || property::<OwnedObjectPath>(encrypted, "CleartextDevice")
                 .as_ref()
                 .map(|path| path.as_str())
                 != Some(cleartext_path)
         {
             continue;
         }
-        if let Some(drive) = property::<zbus::zvariant::OwnedObjectPath>(block, "Drive")
+        if let Some(drive) = property::<OwnedObjectPath>(block, "Drive")
             && drive_path_is_valid(drive.as_str())
         {
             return Some(drive);
@@ -206,8 +205,7 @@ fn project_volumes(objects: &ManagedObjects) -> Vec<DeviceVolume> {
                     let Some(encrypted) = interfaces.get(ENCRYPTED_INTERFACE) else {
                         continue;
                     };
-                    let Some(cleartext) =
-                        property::<zbus::zvariant::OwnedObjectPath>(encrypted, "CleartextDevice")
+                    let Some(cleartext) = property::<OwnedObjectPath>(encrypted, "CleartextDevice")
                     else {
                         continue;
                     };
@@ -224,7 +222,7 @@ fn project_volumes(objects: &ManagedObjects) -> Vec<DeviceVolume> {
         {
             continue;
         }
-        let Some(drive_path) = property::<zbus::zvariant::OwnedObjectPath>(block, "Drive")
+        let Some(drive_path) = property::<OwnedObjectPath>(block, "Drive")
             .filter(|drive| drive_path_is_valid(drive.as_str()))
             .or_else(|| encrypted_backing_drive(objects, path.as_str()))
         else {
@@ -330,7 +328,7 @@ fn can_power_off_safely(objects: &ManagedObjects, drive_path: &str) -> bool {
         let Some(block) = interfaces.get(BLOCK_INTERFACE) else {
             continue;
         };
-        let Some(parent) = property::<zbus::zvariant::OwnedObjectPath>(block, "Drive") else {
+        let Some(parent) = property::<OwnedObjectPath>(block, "Drive") else {
             // Ignore unrelated blocks with no drive pointer. UDisks2 checks
             // global device usage during PowerOff as a final safety net.
             continue;
@@ -349,9 +347,7 @@ fn can_power_off_safely(objects: &ManagedObjects, drive_path: &str) -> bool {
             let Some(encrypted) = interfaces.get(ENCRYPTED_INTERFACE) else {
                 return false;
             };
-            let Some(cleartext) =
-                property::<zbus::zvariant::OwnedObjectPath>(encrypted, "CleartextDevice")
-            else {
+            let Some(cleartext) = property::<OwnedObjectPath>(encrypted, "CleartextDevice") else {
                 return false;
             };
             if cleartext.as_str() != "/" {
@@ -389,14 +385,20 @@ pub fn mount(object_path: &str) -> Result<(), String> {
     if !is_current_unmounted(&current, object_path) {
         return Err("Volume changed since the last refresh; retry after refreshing".into());
     }
-    let connection =
-        Connection::system().map_err(|error| format!("System bus unavailable: {error}"))?;
-    let proxy = Proxy::new(&connection, SERVICE, object_path, FS_INTERFACE)
-        .map_err(|error| format!("Cannot contact removable volume: {error}"))?;
-    let options = HashMap::<&str, Value<'_>>::new();
-    let _: String = proxy
-        .call("Mount", &(options,))
-        .map_err(|error| format!("Cannot mount volume: {error}"))?;
+    zbus::block_on(async {
+        let connection = Connection::system()
+            .await
+            .map_err(|error| format!("System bus unavailable: {error}"))?;
+        let proxy = Proxy::new(&connection, SERVICE, object_path, FS_INTERFACE)
+            .await
+            .map_err(|error| format!("Cannot contact removable volume: {error}"))?;
+        let options = HashMap::<&str, Variant<'_>>::new();
+        let _: String = proxy
+            .call("Mount", &(options,))
+            .await
+            .map_err(|error| format!("Cannot mount volume: {error}"))?;
+        Ok::<(), String>(())
+    })?;
     invalidate_cache();
     Ok(())
 }
@@ -415,15 +417,19 @@ pub fn unlock(object_path: &str, passphrase: &str) -> Result<(), String> {
     if !has_encrypted_state(&current, object_path, false) {
         return Err("Encrypted device changed or is already unlocked; refresh volumes".into());
     }
-    let connection =
-        Connection::system().map_err(|error| format!("System bus unavailable: {error}"))?;
-    let proxy = Proxy::new(&connection, SERVICE, object_path, ENCRYPTED_INTERFACE)
-        .map_err(|error| format!("Cannot contact encrypted volume: {error}"))?;
-    let options = HashMap::<&str, Value<'_>>::new();
-    let cleartext: zbus::zvariant::OwnedObjectPath =
-        proxy.call("Unlock", &(passphrase, options)).map_err(|_| {
-            "Unlock failed. Check the passphrase and Polkit authorization".to_owned()
-        })?;
+    let cleartext: OwnedObjectPath = zbus::block_on(async {
+        let connection = Connection::system()
+            .await
+            .map_err(|error| format!("System bus unavailable: {error}"))?;
+        let proxy = Proxy::new(&connection, SERVICE, object_path, ENCRYPTED_INTERFACE)
+            .await
+            .map_err(|error| format!("Cannot contact encrypted volume: {error}"))?;
+        let options = HashMap::<&str, Variant<'_>>::new();
+        proxy
+            .call("Unlock", &(passphrase, options))
+            .await
+            .map_err(|_| "Unlock failed. Check the passphrase and Polkit authorization".to_owned())
+    })?;
     invalidate_cache();
     if !block_path_is_valid(cleartext.as_str()) {
         return Err("Unlock returned an unexpected mapped-device identifier; inspect volumes before retrying".into());
@@ -441,13 +447,18 @@ pub fn lock(object_path: &str) -> Result<(), String> {
     if !has_encrypted_state(&current, object_path, true) {
         return Err("Encrypted device changed or is already locked; refresh volumes".into());
     }
-    let connection =
-        Connection::system().map_err(|error| format!("System bus unavailable: {error}"))?;
-    let proxy = Proxy::new(&connection, SERVICE, object_path, ENCRYPTED_INTERFACE)
-        .map_err(|error| format!("Cannot contact encrypted volume: {error}"))?;
-    let options = HashMap::<&str, Value<'_>>::new();
-    let _: () = proxy.call("Lock", &(options,)).map_err(|error| {
-        format!("Cannot lock volume: {error}. Unmount all cleartext filesystems first")
+    zbus::block_on(async {
+        let connection = Connection::system()
+            .await
+            .map_err(|error| format!("System bus unavailable: {error}"))?;
+        let proxy = Proxy::new(&connection, SERVICE, object_path, ENCRYPTED_INTERFACE)
+            .await
+            .map_err(|error| format!("Cannot contact encrypted volume: {error}"))?;
+        let options = HashMap::<&str, Variant<'_>>::new();
+        let _: () = proxy.call("Lock", &(options,)).await.map_err(|error| {
+            format!("Cannot lock volume: {error}. Unmount all cleartext filesystems first")
+        })?;
+        Ok::<(), String>(())
     })?;
     invalidate_cache();
     Ok(())
@@ -468,14 +479,20 @@ pub fn unmount(object_path: &str, expected_mount: &Path) -> Result<(), String> {
     if !is_current_mount(&current, object_path, expected_mount) {
         return Err("Volume changed since the last refresh; retry after refreshing".into());
     }
-    let connection =
-        Connection::system().map_err(|error| format!("System bus unavailable: {error}"))?;
-    let proxy = Proxy::new(&connection, SERVICE, object_path, FS_INTERFACE)
-        .map_err(|error| format!("Cannot contact mounted volume: {error}"))?;
-    let options = HashMap::<&str, Value<'_>>::new();
-    let _: () = proxy
-        .call("Unmount", &(options,))
-        .map_err(|error| format!("Cannot unmount volume: {error}"))?;
+    zbus::block_on(async {
+        let connection = Connection::system()
+            .await
+            .map_err(|error| format!("System bus unavailable: {error}"))?;
+        let proxy = Proxy::new(&connection, SERVICE, object_path, FS_INTERFACE)
+            .await
+            .map_err(|error| format!("Cannot contact mounted volume: {error}"))?;
+        let options = HashMap::<&str, Variant<'_>>::new();
+        let _: () = proxy
+            .call("Unmount", &(options,))
+            .await
+            .map_err(|error| format!("Cannot unmount volume: {error}"))?;
+        Ok::<(), String>(())
+    })?;
     invalidate_cache();
     Ok(())
 }
@@ -490,14 +507,20 @@ pub fn eject(drive_path: &str) -> Result<(), String> {
     if !is_current_ejectable(&current, drive_path) {
         return Err("Drive changed since the last refresh; retry after refreshing".into());
     }
-    let connection =
-        Connection::system().map_err(|error| format!("System bus unavailable: {error}"))?;
-    let proxy = Proxy::new(&connection, SERVICE, drive_path, DRIVE_INTERFACE)
-        .map_err(|error| format!("Cannot contact removable drive: {error}"))?;
-    let options = HashMap::<&str, Value<'_>>::new();
-    let _: () = proxy
-        .call("Eject", &(options,))
-        .map_err(|error| format!("Cannot eject drive: {error}"))?;
+    zbus::block_on(async {
+        let connection = Connection::system()
+            .await
+            .map_err(|error| format!("System bus unavailable: {error}"))?;
+        let proxy = Proxy::new(&connection, SERVICE, drive_path, DRIVE_INTERFACE)
+            .await
+            .map_err(|error| format!("Cannot contact removable drive: {error}"))?;
+        let options = HashMap::<&str, Variant<'_>>::new();
+        let _: () = proxy
+            .call("Eject", &(options,))
+            .await
+            .map_err(|error| format!("Cannot eject drive: {error}"))?;
+        Ok::<(), String>(())
+    })?;
     invalidate_cache();
     Ok(())
 }
@@ -514,14 +537,20 @@ pub fn power_off(drive_path: &str) -> Result<(), String> {
     if !can_power_off_safely(&current, drive_path) {
         return Err("USB drive is not ready for power-off: unmount all volumes and refresh".into());
     }
-    let connection =
-        Connection::system().map_err(|error| format!("System bus unavailable: {error}"))?;
-    let proxy = Proxy::new(&connection, SERVICE, drive_path, DRIVE_INTERFACE)
-        .map_err(|error| format!("Cannot contact removable USB drive: {error}"))?;
-    let options = HashMap::<&str, Value<'_>>::new();
-    let _: () = proxy
-        .call("PowerOff", &(options,))
-        .map_err(|error| format!("Cannot safely power off USB drive: {error}"))?;
+    zbus::block_on(async {
+        let connection = Connection::system()
+            .await
+            .map_err(|error| format!("System bus unavailable: {error}"))?;
+        let proxy = Proxy::new(&connection, SERVICE, drive_path, DRIVE_INTERFACE)
+            .await
+            .map_err(|error| format!("Cannot contact removable USB drive: {error}"))?;
+        let options = HashMap::<&str, Variant<'_>>::new();
+        let _: () = proxy
+            .call("PowerOff", &(options,))
+            .await
+            .map_err(|error| format!("Cannot safely power off USB drive: {error}"))?;
+        Ok::<(), String>(())
+    })?;
     invalidate_cache();
     Ok(())
 }
@@ -529,14 +558,16 @@ pub fn power_off(drive_path: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zbus::zvariant::{OwnedObjectPath, Value};
 
-    fn insert_prop<T: Into<Value<'static>>>(
-        props: &mut HashMap<String, OwnedValue>,
+    fn insert_prop<T: Into<Variant<'static>>>(
+        props: &mut HashMap<String, OwnedVariant>,
         key: &str,
         value: T,
     ) {
-        props.insert(key.to_owned(), OwnedValue::try_from(value.into()).unwrap());
+        props.insert(
+            key.to_owned(),
+            OwnedVariant::try_from(value.into()).unwrap(),
+        );
     }
 
     fn removable_fixture() -> ManagedObjects {
