@@ -385,7 +385,11 @@ impl Theme {
         theme.palette.text = appearance.text.clone();
         theme.palette.muted = appearance.text;
         theme.palette.accent = appearance.accent.clone();
-        theme.palette.selection = appearance.accent.clone();
+        theme.palette.selection = readable_selection(
+            &appearance.accent,
+            &theme.palette.text,
+            &theme.palette.background,
+        );
         theme.palette.border = appearance.accent;
         theme.name = profile.name;
         theme.validate()?;
@@ -510,15 +514,38 @@ impl Theme {
         Ok(())
     }
 
-    pub fn apply(&self, context: &egui::Context) {
-        let mut visuals = egui::Visuals::light();
-        let panel = self.palette.panel();
-        let luma = (u16::from(panel.r()) + u16::from(panel.g()) + u16::from(panel.b())) / 3;
-        visuals.extreme_bg_color = if luma < 128 {
-            self.palette.background()
+    /// A dark surface (light text on it). Decided from the real background colour.
+    pub fn is_dark(&self) -> bool {
+        relative_luminance(self.palette.background()) < 0.4
+    }
+
+    /// Fill for a raised control or hovered cell. Light themes keep their own tint; dark
+    /// themes lift the surface with a translucent white so light text stays readable.
+    pub fn control_fill(&self, light: Color32, dark_alpha: u8) -> Color32 {
+        if self.is_dark() {
+            Color32::from_rgba_unmultiplied(255, 255, 255, dark_alpha)
         } else {
-            Color32::WHITE
+            light
+        }
+    }
+
+    pub fn apply(&self, context: &egui::Context) {
+        let dark = self.is_dark();
+        let mut visuals = if dark {
+            egui::Visuals::dark()
+        } else {
+            egui::Visuals::light()
         };
+        if dark {
+            // Text fields, rename boxes and sliders sit slightly below the panel.
+            let base = self.palette.panel();
+            visuals.extreme_bg_color = Color32::from_rgb(
+                base.r().saturating_sub(10),
+                base.g().saturating_sub(10),
+                base.b().saturating_sub(10),
+            );
+            visuals.faint_bg_color = Color32::from_rgba_unmultiplied(255, 255, 255, 8);
+        }
         visuals.panel_fill = self.palette.panel();
         visuals.window_fill = self.palette.panel();
         visuals.window_stroke = egui::Stroke::new(1.0, self.palette.border());
@@ -551,6 +578,64 @@ impl Theme {
     }
 }
 
+/// The accent as a selection fill that keeps `text` readable (WCAG AA, 4.5:1): the accent is
+/// moved away from the text colour in small steps until the ratio is met.
+fn readable_selection(accent: &str, text: &str, surface: &str) -> String {
+    let (Some(accent_color), Some(text_color)) = (parse_color(accent), parse_color(text)) else {
+        return accent.to_owned();
+    };
+    let under = parse_color(surface).unwrap_or(Color32::BLACK);
+    let away = if relative_luminance(text_color) > 0.5 {
+        Color32::BLACK
+    } else {
+        Color32::WHITE
+    };
+    let mut current = accent_color;
+    for step in 0..12 {
+        if contrast_ratio(text_color, current, under) >= 4.5 {
+            break;
+        }
+        let t = 0.08 * (step as f32 + 1.0);
+        let mix = |a: u8, b: u8| (f32::from(a) * (1.0 - t) + f32::from(b) * t).round() as u8;
+        current = Color32::from_rgb(
+            mix(accent_color.r(), away.r()),
+            mix(accent_color.g(), away.g()),
+            mix(accent_color.b(), away.b()),
+        );
+    }
+    format!("#{:02x}{:02x}{:02x}", current.r(), current.g(), current.b())
+}
+
+/// WCAG relative luminance of an opaque colour.
+pub fn relative_luminance(color: Color32) -> f32 {
+    let channel = |value: u8| {
+        let c = f32::from(value) / 255.0;
+        if c <= 0.03928 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * channel(color.r()) + 0.7152 * channel(color.g()) + 0.0722 * channel(color.b())
+}
+
+/// WCAG contrast ratio of `foreground` over `background` (alpha composited on `under`).
+pub fn contrast_ratio(foreground: Color32, background: Color32, under: Color32) -> f32 {
+    let over = |top: Color32, bottom: Color32| {
+        let a = f32::from(top.a()) / 255.0;
+        let mix = |t: u8, b: u8| (f32::from(t) * a + f32::from(b) * (1.0 - a)).round() as u8;
+        Color32::from_rgb(
+            mix(top.r(), bottom.r()),
+            mix(top.g(), bottom.g()),
+            mix(top.b(), bottom.b()),
+        )
+    };
+    let back = over(background, under);
+    let front = over(foreground, back);
+    let (l1, l2) = (relative_luminance(front), relative_luminance(back));
+    (l1.max(l2) + 0.05) / (l1.min(l2) + 0.05)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -569,6 +654,65 @@ mod tests {
         assert_eq!(theme.palette.text, "#f3f7fa");
         assert_eq!(theme.palette.accent, "#4179aa");
         theme.validate().unwrap();
+    }
+
+    fn profile(surface: &str, text: &str, accent: &str) -> Theme {
+        Theme::from_riceprofile_text(&format!(
+            "format_version = 1\nname = \"T\"\nbase_theme = \"macos\"\n\n[appearance]\naccent = \"{accent}\"\nsurface = \"{surface}\"\ntext = \"{text}\"\n"
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn dark_and_light_profiles_keep_text_readable_on_selection_and_controls() {
+        for (surface, text, expect_dark) in
+            [("#1e1e1e", "#f5f5f7", true), ("#f5f5f7", "#1d1d1f", false)]
+        {
+            let theme = profile(surface, text, "#0a84ff");
+            assert_eq!(theme.is_dark(), expect_dark);
+            let under = theme.palette.background();
+            let ink = theme.palette.text();
+            // Selected rows: text on the (adjusted) selection fill meets WCAG AA.
+            assert!(
+                contrast_ratio(ink, theme.palette.selection(), under) >= 4.5,
+                "selected text on {surface}"
+            );
+            // Toolbar capsule, selected segment, hovered control and hovered cell.
+            let capsule = theme.control_fill(Color32::from_rgb(232, 234, 238), 26);
+            let selected = theme.control_fill(Color32::WHITE, 70);
+            let hovered =
+                theme.control_fill(Color32::from_rgba_unmultiplied(255, 255, 255, 165), 36);
+            let cell = theme.control_fill(Color32::from_rgb(244, 247, 252), 16);
+            for (name, fill) in [
+                ("capsule", capsule),
+                ("selected", selected),
+                ("hovered", hovered),
+                ("cell", cell),
+            ] {
+                // The capsule sits under the selected segment, so stack them as painted.
+                let under_fill = if name == "selected" {
+                    Color32::from_rgb(
+                        ((u16::from(under.r()) * 229 + 255 * 26) / 255) as u8,
+                        ((u16::from(under.g()) * 229 + 255 * 26) / 255) as u8,
+                        ((u16::from(under.b()) * 229 + 255 * 26) / 255) as u8,
+                    )
+                } else {
+                    under
+                };
+                let ratio = contrast_ratio(ink, fill, if expect_dark { under_fill } else { under });
+                assert!(ratio >= 4.5, "{name} on {surface}: {ratio:.2}");
+            }
+        }
+    }
+
+    #[test]
+    fn dark_profile_uses_dark_visuals_so_text_fields_are_not_white() {
+        let theme = profile("#1e1e1e", "#f5f5f7", "#0a84ff");
+        let context = egui::Context::default();
+        theme.apply(&context);
+        let visuals = context.global_style().visuals.clone();
+        assert!(visuals.dark_mode);
+        assert!(relative_luminance(visuals.extreme_bg_color) < 0.1);
     }
 
     #[test]

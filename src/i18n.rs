@@ -111,6 +111,11 @@ fn translate(language: Language, source: &'static str) -> &'static str {
             "Andere Anwendung über Systemdialog auswählen…"
         }
         "Set as default" => "Als Standard festlegen",
+        "Default" => "Standard",
+        "Always Open With" => "Immer öffnen mit",
+        "Right-click an application and choose Always Open With to make it the default." => {
+            "Rechtsklick auf eine Anwendung und „Immer öffnen mit“ macht sie zum Standard."
+        }
         "Allow this file to run as a program" => "Datei als Programm ausführen erlauben",
         "Free space" => "Freier Speicher",
         "Create from template" => "Aus Vorlage erstellen",

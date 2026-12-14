@@ -13,7 +13,7 @@ use crate::{
     folder_tree::FolderTree,
     i18n,
     journal::{self, Inspection as JournalInspection, State as JournalState},
-    keyring,
+    keyring, launch,
     location::Location,
     metadata, open_with,
     operation_queue::OperationQueue,
@@ -1140,7 +1140,7 @@ struct RefreshResult {
     templates: Vec<(String, PathBuf)>,
 }
 
-type OpenWithResult = Result<(String, Vec<String>), String>;
+type OpenWithResult = Result<(String, Vec<open_with::Handler>), String>;
 
 enum TrashEvent {
     Listed(Result<Vec<trash_view::TrashEntry>, String>),
@@ -1738,7 +1738,7 @@ enum Dialog {
     OpenWith {
         path: PathBuf,
         generation: u64,
-        apps: Option<Result<(String, Vec<String>), String>>,
+        apps: Option<Result<(String, Vec<open_with::Handler>), String>>,
     },
     SelectPattern {
         pattern: String,
@@ -2032,6 +2032,8 @@ pub struct Explorer {
     duplicate_receiver: Receiver<(u64, Result<duplicates::Report, String>)>,
     duplicate_generation: u64,
     duplicate_cancel: Arc<AtomicBool>,
+    launch_sender: Sender<launch::LaunchReport>,
+    launch_receiver: Receiver<launch::LaunchReport>,
     open_with_sender: Sender<(u64, OpenWithResult)>,
     open_with_receiver: Receiver<(u64, OpenWithResult)>,
     trash_sender: Sender<TrashEvent>,
@@ -2197,6 +2199,7 @@ impl Explorer {
         let (property_sender, property_receiver) = mpsc::channel();
         let (analysis_sender, analysis_receiver) = mpsc::channel();
         let (duplicate_sender, duplicate_receiver) = mpsc::channel();
+        let (launch_sender, launch_receiver) = mpsc::channel();
         let (open_with_sender, open_with_receiver) = mpsc::channel();
         let (trash_sender, trash_receiver) = mpsc::channel();
         let (portal_sender, portal_receiver) = mpsc::channel();
@@ -2332,6 +2335,8 @@ impl Explorer {
             duplicate_receiver,
             duplicate_generation: 0,
             duplicate_cancel: Arc::new(AtomicBool::new(false)),
+            launch_sender,
+            launch_receiver,
             open_with_sender,
             open_with_receiver,
             trash_sender,
@@ -4655,6 +4660,9 @@ impl Explorer {
                 }
             }
         }
+        while let Ok(report) = self.launch_receiver.try_recv() {
+            self.status = Some(report);
+        }
         while let Ok((generation, result)) = self.open_with_receiver.try_recv() {
             if let Some(Dialog::OpenWith {
                 generation: active,
@@ -6844,11 +6852,21 @@ impl Explorer {
             self.navigate(entry.path.clone());
         } else {
             #[cfg(target_os = "linux")]
-            let output = Command::new("xdg-open").arg(&entry.path).spawn();
+            let output: std::io::Result<()> = {
+                launch::open_default(
+                    entry.path.clone(),
+                    entry.name().to_string(),
+                    self.launch_sender.clone(),
+                );
+                Ok(())
+            };
             #[cfg(target_os = "macos")]
-            let output = Command::new("open").arg(&entry.path).spawn();
+            let output = Command::new("open").arg(&entry.path).spawn().map(|_| ());
             #[cfg(target_os = "windows")]
-            let output = Command::new("explorer").arg(&entry.path).spawn();
+            let output = Command::new("explorer")
+                .arg(&entry.path)
+                .spawn()
+                .map(|_| ());
             if let Err(error) = output {
                 self.status = Some((format!("Cannot open {}: {error}", entry.name()), true));
             }
@@ -11019,8 +11037,14 @@ impl Explorer {
                     {
                         self.navigate(path.clone());
                         self.preview_path = None;
-                    } else if let Err(error) = Command::new("xdg-open").arg(&path).spawn() {
-                        self.status = Some((format!("Cannot open previewed file: {error}"), true));
+                    } else {
+                        launch::open_default(
+                            path.clone(),
+                            path.file_name()
+                                .map(|name| name.to_string_lossy().into_owned())
+                                .unwrap_or_default(),
+                            self.launch_sender.clone(),
+                        );
                     }
                 }
                 if ui
@@ -13522,40 +13546,90 @@ impl Explorer {
                                     ui.colored_label(Color32::RED, error.as_str());
                                 }
                                 Some(Ok((mime, handlers))) => {
-                                    ui.small(format!("MIME: {mime}"));
                                     egui::ScrollArea::vertical()
-                                        .max_height(260.0)
+                                        .max_height(300.0)
                                         .show(ui, |ui| {
-                                            for desktop_id in handlers.iter() {
-                                                ui.horizontal(|ui| {
+                                            for handler in handlers.iter() {
+                                                let (row, response) = ui.allocate_exact_size(
+                                                    egui::vec2(ui.available_width(), 38.0),
+                                                    egui::Sense::click(),
+                                                );
+                                                response.widget_info(|| {
+                                                    egui::WidgetInfo::labeled(
+                                                        egui::Role::Button,
+                                                        true,
+                                                        handler.name.clone(),
+                                                    )
+                                                });
+                                                let painter = ui.painter();
+                                                if response.hovered() || response.has_focus() {
+                                                    painter.rect_filled(
+                                                        row,
+                                                        6,
+                                                        ui.visuals().selection.bg_fill,
+                                                    );
+                                                }
+                                                // Letter badge: icons would need the icon theme.
+                                                let badge = egui::Rect::from_min_size(
+                                                    row.min + egui::vec2(6.0, 5.0),
+                                                    egui::vec2(28.0, 28.0),
+                                                );
+                                                painter.rect_filled(
+                                                    badge,
+                                                    7,
+                                                    self.theme.palette.accent(),
+                                                );
+                                                painter.text(
+                                                    badge.center(),
+                                                    egui::Align2::CENTER_CENTER,
+                                                    handler
+                                                        .name
+                                                        .chars()
+                                                        .next()
+                                                        .map(|c| c.to_uppercase().to_string())
+                                                        .unwrap_or_default(),
+                                                    egui::FontId::proportional(15.0),
+                                                    Color32::WHITE,
+                                                );
+                                                painter.text(
+                                                    row.min + egui::vec2(44.0, 19.0),
+                                                    egui::Align2::LEFT_CENTER,
+                                                    &handler.name,
+                                                    egui::FontId::proportional(14.0),
+                                                    ui.visuals().text_color(),
+                                                );
+                                                if handler.is_default {
+                                                    painter.text(
+                                                        row.right_center() - egui::vec2(8.0, 0.0),
+                                                        egui::Align2::RIGHT_CENTER,
+                                                        i18n::tr("Default"),
+                                                        egui::FontId::proportional(12.0),
+                                                        ui.visuals().weak_text_color(),
+                                                    );
+                                                }
+                                                let response = response.on_hover_text(&handler.id);
+                                                if response.clicked() {
+                                                    open_with_launch =
+                                                        Some((handler.id.clone(), path.clone()));
+                                                    dismiss = true;
+                                                }
+                                                response.context_menu(|ui| {
                                                     if ui
-                                                        .button(
-                                                            desktop_id.trim_end_matches(".desktop"),
-                                                        )
-                                                        .on_hover_text(desktop_id)
-                                                        .clicked()
-                                                    {
-                                                        open_with_launch = Some((
-                                                            desktop_id.clone(),
-                                                            path.clone(),
-                                                        ));
-                                                        dismiss = true;
-                                                    }
-                                                    if ui
-                                                        .small_button(i18n::tr("Set as default"))
-                                                        .on_hover_text(format!(
-                                                            "Set {desktop_id} as default for {mime}"
-                                                        ))
+                                                        .button(i18n::tr("Always Open With"))
                                                         .clicked()
                                                     {
                                                         open_with_set_default = Some((
                                                             mime.clone(),
-                                                            desktop_id.clone(),
+                                                            handler.id.clone(),
                                                         ));
+                                                        ui.close();
                                                     }
                                                 });
                                             }
                                         });
+                                    ui.small(i18n::tr(
+                                        "Right-click an application and choose Always Open With to make it the default.",
+                                    ));
                                 }
                             }
                             if ui
@@ -14885,10 +14959,8 @@ impl Explorer {
             }
         }
         if let Some((desktop_id, path)) = open_with_launch {
-            self.status = Some(match open_with::launch(&desktop_id, &path) {
-                Ok(()) => (format!("Requested launch using {desktop_id}"), false),
-                Err(error) => (format!("Cannot launch {desktop_id}: {error}"), true),
-            });
+            self.status = Some((format!("Launching with {desktop_id}…"), false));
+            launch::launch_with(desktop_id, path, self.launch_sender.clone());
         }
         if let Some((mime, desktop_id)) = open_with_set_default {
             self.status = Some(match open_with::set_default(&mime, &desktop_id) {

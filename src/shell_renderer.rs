@@ -517,7 +517,7 @@ fn paint_file_cell(
             } else if theme.shell_kind() == ShellKind::Aqua {
                 Color32::from_rgb(237, 252, 249)
             } else if matches!(theme.shell_kind(), ShellKind::Finder | ShellKind::Chromeos) {
-                Color32::from_rgb(244, 247, 252)
+                theme.control_fill(Color32::from_rgb(244, 247, 252), 16)
             } else {
                 theme.palette.background()
             },

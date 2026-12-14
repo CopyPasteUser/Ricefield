@@ -205,7 +205,7 @@ pub fn toolbar(
                         ui.add_space(4.0);
                         // Authentic macOS Finder segmented view control capsule.
                         egui::Frame::new()
-                            .fill(Color32::from_rgb(232, 234, 238))
+                            .fill(theme.control_fill(Color32::from_rgb(232, 234, 238), 26))
                             .corner_radius(7)
                             .inner_margin(egui::Margin::same(2))
                             .show(ui, |ui| {
@@ -353,9 +353,9 @@ fn glyph_button(
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, tooltip));
     let painter = ui.painter().with_clip_rect(rect);
     let fill = if selected {
-        Color32::WHITE
+        theme.control_fill(Color32::WHITE, 70)
     } else if response.hovered() || response.has_focus() {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 165)
+        theme.control_fill(Color32::from_rgba_unmultiplied(255, 255, 255, 165), 36)
     } else {
         Color32::TRANSPARENT
     };
@@ -553,7 +553,7 @@ pub fn sidebar_response(
             if active {
                 theme.palette.selection()
             } else {
-                Color32::from_rgb(249, 250, 253)
+                theme.control_fill(Color32::from_rgb(249, 250, 253), 30)
             },
         );
     }

@@ -20,6 +20,7 @@ mod folder_tree;
 mod i18n;
 mod journal;
 mod keyring;
+mod launch;
 mod location;
 mod metadata;
 mod open_with;
