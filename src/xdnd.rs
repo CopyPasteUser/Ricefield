@@ -503,11 +503,17 @@ fn path_to_file_uri(path: &Path) -> String {
     uri
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum NativeDragOutcome {
     Dropped,
     Cancelled,
     Unavailable(String),
+    /// A Wayland drag came back and was dropped on RiceField's own window at
+    /// this surface-local logical position.
+    ReturnedToWindow {
+        x: f64,
+        y: f64,
+    },
 }
 
 /// Returns true when an X11 display is configured and we are not on pure Wayland.

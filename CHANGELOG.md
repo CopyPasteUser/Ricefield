@@ -2,6 +2,16 @@
 
 ## Unreleased — 1.1 preparation (not published)
 
+- Native **Wayland drag-out**: RiceField binds its own seat, pointer and
+  `wl_data_device` on winit's Wayland connection (a second event queue on a
+  worker thread) and starts a real compositor drag with a stacked-card icon.
+  Targets receive `text/uri-list` (percent-encoded, so spaces and umlauts
+  survive), `text/plain` and `x-special/gnome-copied-files`; multi-selection,
+  cancel and refusal are handled, and a drag that comes back into RiceField is
+  still an internal copy/move. `scripts/wayland_drag_out_smoke.sh` proves it in
+  a private headless labwc against a real GTK 3 drop target. The helper card
+  remains only as the fallback when the compositor refuses the drag.
+
 - Native RiceField Open/Save file picker and opt-in XDG FileChooser backend
   with D-Bus cancellation, multi-select, filtered selection and reversible
   installer. Release CI checks both the protocol and shipped registration.

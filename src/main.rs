@@ -44,6 +44,7 @@ mod transfer_history;
 mod trash_view;
 mod udisks2;
 mod volume;
+mod wayland_drag;
 mod win10;
 mod xdnd;
 

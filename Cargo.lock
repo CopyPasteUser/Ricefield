@@ -2453,6 +2453,8 @@ dependencies = [
  "serde",
  "toml",
  "trash",
+ "wayland-backend",
+ "wayland-client",
  "zbus",
 ]
 

@@ -147,7 +147,7 @@ RiceField intentionally distinguishes what a local filesystem can do from what a
 | **Remote rename/delete/folder creation** | Not supported by the direct remote backends; no implicit overwrite-prone fallback |
 | **Undo** | Available for eligible session operations only; it is **not** a universal reversal of copies, deletes or cross-volume moves |
 | **Interrupted operations** | Show recovery evidence for review; no automatic destructive recovery |
-| **External drag-and-drop** | Outgoing drag uses optional `ripdrag`/`dragon` helpers; XWayland incoming drag has a separate opt-in path |
+| **External drag-and-drop** | Outgoing drag is native: Wayland `wl_data_device` (offers `text/uri-list`, `text/plain`, GNOME copied-files) or X11 XDND. A drag that returns to RiceField stays an internal copy/move. If the compositor refuses the drag, the optional `ripdrag`/`dragon` helper card is the fallback; XWayland incoming drag has a separate opt-in path |
 
 The current code is designed to fail closed when remote capabilities or recovery state cannot be trusted. **Keep backups and a second file manager for irreplaceable data.**
 

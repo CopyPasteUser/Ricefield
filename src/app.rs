@@ -1951,7 +1951,13 @@ pub struct Explorer {
     tree_expanded: BTreeSet<PathBuf>,
     drag_files: Option<DragFiles>,
     external_drag: Option<crate::external_drag::DragSession>,
-    native_drag: Option<(Vec<PathBuf>, Receiver<crate::xdnd::NativeDragOutcome>)>,
+    native_drag: Option<(DragFiles, Receiver<crate::xdnd::NativeDragOutcome>)>,
+    /// Outgoing Wayland drag source on winit's display (None on X11/unsupported).
+    wayland_drag: Option<crate::wayland_drag::WaylandDragSource>,
+    wayland_drag_probed: bool,
+    /// The compositor's drag grab swallows the button release; egui gets a
+    /// synthetic release so it does not keep dragging the file row.
+    release_primary: bool,
     marquee: Option<MarqueeSelection>,
     drop_areas: Vec<DropArea>,
     drop_targets_active: bool,
@@ -2256,6 +2262,9 @@ impl Explorer {
             drag_files: None,
             external_drag: None,
             native_drag: None,
+            wayland_drag: None,
+            wayland_drag_probed: false,
+            release_primary: false,
             marquee: None,
             drop_areas: Vec::new(),
             drop_targets_active: false,
@@ -2946,7 +2955,19 @@ impl Explorer {
                 if crate::xdnd::is_x11_session_available() && !source.paths.is_empty() {
                     crate::xdnd::release_winit_pointer_grab(frame);
                     let rx = crate::xdnd::start_native_drag(source.paths.clone());
-                    self.native_drag = Some((source.paths, rx));
+                    self.native_drag = Some((source, rx));
+                } else if let Some(wayland) = self.wayland_drag.as_ref()
+                    && !source.paths.is_empty()
+                {
+                    let scale = context.input(|input| input.viewport().native_pixels_per_point);
+                    let scale = scale.unwrap_or(1.0).ceil() as i32;
+                    match wayland.start_drag(source.paths.clone(), scale) {
+                        Ok(rx) => {
+                            self.release_primary = true;
+                            self.native_drag = Some((source, rx));
+                        }
+                        Err(_) => self.start_external_drag_paths(&source.paths),
+                    }
                 } else {
                     self.start_external_drag_paths(&source.paths);
                 }
@@ -2966,6 +2987,11 @@ impl Explorer {
         let Some(position) = pos else {
             return;
         };
+        let shift = context.input(|input| input.modifiers.shift);
+        self.drop_files_at(source, position, shift);
+    }
+
+    fn drop_files_at(&mut self, source: DragFiles, position: Pos2, shift: bool) {
         let target = self.drop_destination(position);
         let Some((tab_id, destination, folder)) = target else {
             return;
@@ -2973,11 +2999,7 @@ impl Explorer {
         if source.source_tab == tab_id && !folder {
             return;
         }
-        let action = match drop_action(
-            &source.paths,
-            &destination,
-            context.input(|input| input.modifiers.shift),
-        ) {
+        let action = match drop_action(&source.paths, &destination, shift) {
             Ok(Some(action)) => action,
             Ok(None) => return,
             Err(error) => {
@@ -4560,8 +4582,20 @@ impl Explorer {
                     self.native_drag = None;
                 }
                 Ok(crate::xdnd::NativeDragOutcome::Unavailable(_)) => {
-                    if let Some((paths, _)) = self.native_drag.take() {
-                        self.start_external_drag_paths(&paths);
+                    if let Some((source, _)) = self.native_drag.take() {
+                        self.start_external_drag_paths(&source.paths);
+                    }
+                }
+                Ok(crate::xdnd::NativeDragOutcome::ReturnedToWindow { x, y }) => {
+                    if let Some((source, _)) = self.native_drag.take() {
+                        // Surface-local logical pixels to egui points.
+                        let native = context
+                            .input(|input| input.viewport().native_pixels_per_point)
+                            .unwrap_or(1.0);
+                        let factor = native / context.pixels_per_point();
+                        let position = Pos2::new(x as f32 * factor, y as f32 * factor);
+                        let shift = context.input(|input| input.modifiers.shift);
+                        self.drop_files_at(source, position, shift);
                     }
                 }
                 Err(mpsc::TryRecvError::Empty) => {}
@@ -15103,8 +15137,29 @@ impl Drop for Explorer {
 }
 
 impl eframe::App for Explorer {
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        if std::mem::take(&mut self.release_primary) {
+            raw_input.events.push(egui::Event::PointerButton {
+                // Off-window position: the release must never count as a click.
+                pos: Pos2::new(-10_000.0, -10_000.0),
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            });
+        }
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // Join the Wayland queue worker while winit's display is still alive.
+        self.wayland_drag = None;
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let context = ui.ctx().clone();
+        if !self.wayland_drag_probed {
+            self.wayland_drag_probed = true;
+            self.wayland_drag = crate::wayland_drag::WaylandDragSource::attach(frame, &context);
+        }
         self.poll_background(&context);
         self.poll_desktop(&context);
         if self.theme_watch_path != self.theme_file {
@@ -15262,8 +15317,10 @@ impl eframe::App for Explorer {
         // Clearing here used to discard all those targets before hit testing.
         self.drop_areas.clear();
         self.drop_targets_active = context.input(|input| {
+            // A native drag can come back and drop onto RiceField itself; it
+            // needs the same folder targets as an internal drag.
             needs_drop_targets(
-                self.drag_files.is_some(),
+                self.drag_files.is_some() || self.native_drag.is_some(),
                 !input.raw.hovered_files.is_empty(),
                 !input.raw.dropped_files.is_empty(),
             )
