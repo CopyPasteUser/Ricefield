@@ -26,6 +26,7 @@ File/volume actions remain real, with guarded mutations and native WM captions.
 | Two-folder split (1120 × 720) | [win10-split.png](win10-split.png) |
 | Compact window (700 × 470) | [win10-compact.png](win10-compact.png) |
 | Narrow window (380 × 650) | [win10-narrow.png](win10-narrow.png) |
+| This PC | [win10-this-pc.png](win10-this-pc.png) |
 | View ribbon page | [win10-view.png](win10-view.png) |
 | Share ribbon page | [win10-share.png](win10-share.png) |
 
@@ -51,7 +52,6 @@ compact and narrow windows wrap to a smaller command set with a More menu.
 | Two-folder split | [xp-luna-split.png](xp-luna-split.png) |
 | Compact window (700 × 470) | [xp-luna-compact.png](xp-luna-compact.png) |
 | Narrow window (380 × 650) | [xp-luna-narrow.png](xp-luna-narrow.png) |
-| New-folder dialog | [xp-luna-dialog.png](xp-luna-dialog.png) |
 
 ## Frutiger Aero · Blue Skies rice
 

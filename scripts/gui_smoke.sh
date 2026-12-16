@@ -167,17 +167,18 @@ for theme in win98 xp-luna win7 win10 frutiger-aero chromeos macos custom-sideba
   # Windows 10 has distinct interactive ribbon pages, not merely a painted
   # Home toolbar. Verify that both other pages visibly change the running UI.
   if [[ "$theme" == win10 ]]; then
-    xdotool mousemove --window "$window_id" 221 21 click 1
+    xdotool mousemove --window "$window_id" 202 42 click 1
     sleep 1
     xdotool mousemove --window "$window_id" 1050 650
     import -window "$window_id" screenshots/win10-view.png
     require_visible_change screenshots/win10.png screenshots/win10-view.png 'Windows 10 View ribbon' 1500
-    xdotool mousemove --window "$window_id" 150 21 click 1
+    xdotool mousemove --window "$window_id" 148 42 click 1
     sleep 1
     xdotool mousemove --window "$window_id" 1050 650
     import -window "$window_id" screenshots/win10-share.png
     require_visible_change screenshots/win10.png screenshots/win10-share.png 'Windows 10 Share ribbon' 1500
-    xdotool mousemove --window "$window_id" 81 21 click 1
+    # The ribbon is folded like the original's; a click beside it folds it again.
+    xdotool mousemove --window "$window_id" 900 600 click 1
     sleep 1
   fi
   # The 1990s menu bar is interactive and exposes the real shared file tools,
@@ -205,10 +206,10 @@ for theme in win98 xp-luna win7 win10 frutiger-aero chromeos macos custom-sideba
     xdotool mousemove --window "$window_id" 735 645 click 1
     sleep 0.25
   fi
-  # Finder's icon/list toggles and More menu must be interactive, not painted
+  # The Finder opens as icons; its icon/list toggles and More menu must be interactive, not painted
   # facsimiles. Capture both real states for the public screenshot gallery.
   if [[ "$theme" == macos ]]; then
-    xdotool mousemove --window "$window_id" 1075 53 click 1
+    xdotool mousemove --window "$window_id" 1050 26 click 1
     sleep 0.45
     xdotool mousemove --window "$window_id" 1050 650
     import -window "$window_id" screenshots/macos-more.png
@@ -216,13 +217,13 @@ for theme in win98 xp-luna win7 win10 frutiger-aero chromeos macos custom-sideba
       'macOS Finder More menu' 600
     xdotool key Escape
     sleep 0.2
-    xdotool mousemove --window "$window_id" 921 53 click 1
+    xdotool mousemove --window "$window_id" 935 26 click 1
     sleep 0.5
     xdotool mousemove --window "$window_id" 1050 650
-    import -window "$window_id" screenshots/macos-icons.png
-    require_visible_change screenshots/macos.png screenshots/macos-icons.png \
-      'macOS Finder icon view switch' 2500
-    xdotool mousemove --window "$window_id" 956 53 click 1
+    import -window "$window_id" screenshots/macos-list.png
+    require_visible_change screenshots/macos.png screenshots/macos-list.png \
+      'macOS Finder list view switch' 2500
+    xdotool mousemove --window "$window_id" 902 26 click 1
     sleep 0.35
   fi
   # ChromeOS Files must have working overflow actions and a genuinely
@@ -273,7 +274,14 @@ for theme in win98 xp-luna win7 win10 frutiger-aero chromeos macos custom-sideba
   xdotool mousemove --window "$window_id" 620 420 click 1
   sleep 0.2
   import -window "$window_id" "screenshots/$theme-before-dialog.png"
-  xdotool key ctrl+n
+  case "$theme" in
+    # These three name a new folder in place, as their originals do, so open
+    # the properties of the first item instead (below the strip of two open tabs).
+    win10) xdotool mousemove --window "$window_id" 260 170 click 1 key alt+Return ;;
+    xp-luna) xdotool mousemove --window "$window_id" 260 167 click 1 key alt+Return ;;
+    macos) xdotool mousemove --window "$window_id" 262 130 click 1 key alt+Return ;;
+    *) xdotool key ctrl+n ;;
+  esac
   sleep 0.45
   import -window "$window_id" "screenshots/$theme-dialog.png"
   require_visible_change "screenshots/$theme-before-dialog.png" "screenshots/$theme-dialog.png" "$theme dialog opening" 500

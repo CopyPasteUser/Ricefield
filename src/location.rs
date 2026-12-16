@@ -41,6 +41,10 @@ impl Location {
         if !looks_like_uri(text) {
             return Ok(Self::Local(PathBuf::from(argument)));
         }
+        if text.trim_end_matches('/').eq_ignore_ascii_case("computer:") {
+            // The drive overview. It is shown, never read as a directory.
+            return Ok(Self::Local(PathBuf::from("computer:///")));
+        }
         let (scheme, remainder) = text.split_once("://").ok_or("Unsupported URI scheme")?;
         let scheme = match scheme.to_ascii_lowercase().as_str() {
             "smb" => RemoteScheme::Smb,
@@ -274,6 +278,18 @@ fn local_file_uri(uri: &str) -> Result<PathBuf, &'static str> {
 #[cfg(test)]
 mod tests {
     use super::{Location, RemoteScheme};
+
+    #[test]
+    fn the_drive_overview_is_one_fixed_local_location() {
+        for text in ["computer:///", "computer:", "COMPUTER://"] {
+            assert_eq!(
+                Location::parse(text.into()).unwrap(),
+                Location::Local("computer:///".into())
+            );
+        }
+        assert!(Location::parse("computer:///etc".into()).is_err());
+        assert!(Location::parse("network:///".into()).is_err());
+    }
 
     #[test]
     fn nas_addresses_support_simple_hosts_share_names_and_pasted_unc_paths() {

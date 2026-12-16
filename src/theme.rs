@@ -45,6 +45,10 @@ pub struct Theme {
     pub shell: ShellConfig,
     pub palette: Palette,
     pub metrics: Metrics,
+    /// Unedited theme that gets the complete shell of its original. Theme
+    /// files written by the user keep the adjustable generic shell.
+    #[serde(skip)]
+    pub native: bool,
 }
 
 /// RiceProfile v1 is a small, data-only appearance handoff. Full RiceField
@@ -336,7 +340,9 @@ impl Theme {
     }
 
     pub fn builtin(id: &str) -> Option<Self> {
-        Self::from_text(Self::builtin_source(id)?).ok()
+        let mut theme = Self::from_text(Self::builtin_source(id)?).ok()?;
+        theme.native = true;
+        Some(theme)
     }
 
     pub fn from_text(source: &str) -> Result<Self, String> {
@@ -575,6 +581,7 @@ impl Theme {
         visuals.widgets.active.corner_radius = self.metrics.rounding.into();
         visuals.widgets.open.corner_radius = self.metrics.rounding.into();
         context.set_visuals(visuals);
+        crate::app::dress(self, context);
     }
 }
 

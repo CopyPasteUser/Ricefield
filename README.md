@@ -21,7 +21,7 @@ A standalone Linux file manager built with **Rust + egui**. Familiar file manage
 
 ## Seven desktops. One engine.
 
-RiceField does not just recolor the same toolbar. Each *rice* has its own navigation, layout, controls and visual language; all seven use the same underlying file operations. Window borders and titlebars are provided by your Linux window manager.
+RiceField does not just recolor the same toolbar. Each *rice* has its own navigation, layout, controls and visual language; all seven use the same underlying file operations. Windows 10, XP Luna and macOS (Big Sur) also draw their own title bar, menus and drive overview; the other four keep the title bar of your Linux window manager.
 
 | Windows 7 · Aero | Frutiger Aero · Blue Skies |
 | :---: | :---: |
@@ -96,6 +96,7 @@ ricefield --theme xp-luna ~/Documents
 ricefield --theme win7 ~/Downloads
 ricefield --theme frutiger-aero ~/Pictures
 ricefield --theme macos
+ricefield --theme win10 computer:///   # This PC: folders, drives and free space
 ```
 
 Available IDs: `win98`, `xp-luna`, `win7`, `win10`, `frutiger-aero`, `chromeos`, `macos`.

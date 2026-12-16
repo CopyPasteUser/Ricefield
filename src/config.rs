@@ -162,6 +162,11 @@ pub struct Config {
     pub single_click_open: bool,
     pub remember_folder_view: bool,
     pub folder_views: std::collections::BTreeMap<String, FolderViewPref>,
+    /// Last view of each native shell; each original opens with another one.
+    pub shell_views: std::collections::BTreeMap<String, String>,
+    pub ribbon_expanded: bool,
+    /// Take the look of the running RiceBowl session.
+    pub follow_rice: bool,
     pub custom_actions: Vec<crate::custom_actions::CustomAction>,
 }
 
@@ -198,6 +203,9 @@ impl Default for Config {
             single_click_open: false,
             remember_folder_view: false,
             folder_views: std::collections::BTreeMap::new(),
+            shell_views: std::collections::BTreeMap::new(),
+            ribbon_expanded: false,
+            follow_rice: true,
             custom_actions: Vec::new(),
         }
     }
@@ -576,7 +584,9 @@ fn validated_session_location(text: &str) -> Option<Location> {
         return None;
     }
     match Location::parse(text.into()).ok()? {
-        Location::Local(path) if path.is_absolute() => Some(Location::Local(path)),
+        Location::Local(path) if path.is_absolute() || path.as_os_str() == "computer:///" => {
+            Some(Location::Local(path))
+        }
         Location::Remote(remote) => Some(Location::Remote(remote)),
         _ => None,
     }

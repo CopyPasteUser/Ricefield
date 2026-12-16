@@ -34,6 +34,7 @@ mod remote_upload;
 mod remote_upload_journal;
 mod remote_upload_sftp;
 mod remote_upload_smb;
+mod shell_art;
 mod shell_components;
 mod shell_renderer;
 mod tags;
@@ -164,21 +165,7 @@ fn main() -> eframe::Result {
     }
     // RiceBowl supplies a disposable profile only to clients launched inside
     // its session. Explicit CLI options always take precedence.
-    if selected_theme.is_none() && theme_file.is_none() {
-        theme_file = env::var_os("RICEBOWL_RICEFIELD_THEME_FILE").map(PathBuf::from);
-    }
-    // RiceBowl can choose the initial profile for this process without
-    // changing the user's persisted RiceField preferences. Explicit CLI wins.
-    if selected_theme.is_none() {
-        selected_theme = ["RICEBOWL_RICE", "RICEBOWL_THEME"]
-            .into_iter()
-            .find_map(|key| {
-                env::var(key)
-                    .ok()
-                    .and_then(|value| theme::ricebowl_id(&value))
-            })
-            .map(str::to_owned);
-    }
+    let startup = app::Startup::new(selected_theme, theme_file);
     if xwayland_dnd {
         if !xwayland_dnd_available(
             env::var_os("WAYLAND_DISPLAY").is_some(),
@@ -205,6 +192,8 @@ fn main() -> eframe::Result {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([1120.0, 720.0])
             .with_min_inner_size([680.0, 440.0])
+            .with_decorations(!startup.draws_frame())
+            .with_transparent(true)
             .with_icon(std::sync::Arc::new(icon)),
         ..Default::default()
     };
@@ -214,8 +203,7 @@ fn main() -> eframe::Result {
         Box::new(move |creation| {
             Ok(Box::new(app::Explorer::new(
                 &creation.egui_ctx,
-                selected_theme,
-                theme_file,
+                startup,
                 locations,
                 separate_window,
                 file_manager_service,

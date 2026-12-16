@@ -28,11 +28,17 @@ fn language_from_environment(get: impl Fn(&str) -> Option<String>) -> Language {
 }
 
 pub fn tr(source: &'static str) -> &'static str {
+    translate(current(), source)
+}
+
+fn current() -> Language {
     static LANGUAGE: OnceLock<Language> = OnceLock::new();
-    translate(
-        *LANGUAGE.get_or_init(|| language_from_environment(|key| std::env::var(key).ok())),
-        source,
-    )
+    *LANGUAGE.get_or_init(|| language_from_environment(|key| std::env::var(key).ok()))
+}
+
+/// Whether numbers and dates are written the German way.
+pub fn german() -> bool {
+    current() == Language::German
 }
 
 fn translate(language: Language, source: &'static str) -> &'static str {
@@ -595,7 +601,7 @@ fn translate(language: Language, source: &'static str) -> &'static str {
         "Move remote item to Trash?" => "Remote-Element in den Papierkorb verschieben?",
         "Keyboard shortcuts" => "Tastenkürzel",
         "Filter shortcuts…" => "Tastenkürzel filtern…",
-        _ => source,
+        _ => shell_german(source),
     }
 }
 
@@ -607,9 +613,263 @@ pub fn template(key: &'static str, values: &[(&str, String)]) -> String {
     message
 }
 
+/// Words of the three native file managers (Windows 10, XP, macOS).
+fn shell_german(source: &'static str) -> &'static str {
+    match source {
+        "archive" => "Archiv",
+        "as Compact List" => "als kompakte Liste",
+        "as Icons" => "als Symbole",
+        "as List" => "als Liste",
+        "at" => "um",
+        "audio" => "Audio",
+        "document" => "Dokument",
+        "image" => "Bild",
+        "movie" => "Film",
+        "untitled folder" => "Neuer Ordner",
+        "This PC" => "Dieser PC",
+        "My Computer" => "Arbeitsplatz",
+        "Computer" => "Computer",
+        "Today" => "Heute",
+        "Yesterday" => "Gestern",
+        "Type" => "Typ",
+        "Kind" => "Art",
+        "Folder" => "Ordner",
+        "File folder" => "Dateiordner",
+        "Image" => "Bild",
+        "Archive" => "Archiv",
+        "Text Document" => "Textdokument",
+        "Document" => "Dokument",
+        "File" => "Datei",
+        "Code" => "Quelltext",
+        "Spreadsheet" => "Tabelle",
+        "Presentation" => "Präsentation",
+        "Home" => "Persönlicher Ordner",
+        "Desktop" => "Desktop",
+        "Documents" => "Dokumente",
+        "Downloads" => "Downloads",
+        "Pictures" => "Bilder",
+        "Music" => "Musik",
+        "Videos" => "Videos",
+        "Filesystem" => "Dateisystem",
+        "Date modified" => "Änderungsdatum",
+        "Date Modified" => "Änderungsdatum",
+        "Size" => "Größe",
+        "Restore" => "Wiederherstellen",
+        "Minimize" => "Minimieren",
+        "Maximize" => "Maximieren",
+        "Open" => "Öffnen",
+        "Open in new window" => "In neuem Fenster öffnen",
+        "Open in new tab" => "In neuem Tab öffnen",
+        "Unpin from Quick access" => "Von Schnellzugriff lösen",
+        "Remove from Favorites" => "Aus Favoriten entfernen",
+        "Remove from Sidebar" => "Aus der Seitenleiste entfernen",
+        "No subfolders" => "Keine Unterordner",
+        "1 item" => "1 Element",
+        "{count} items" => "{count} Elemente",
+        "1 item selected" => "1 Element ausgewählt",
+        "{count} items selected" => "{count} Elemente ausgewählt",
+        "Close tab" => "Tab schließen",
+        "More options" => "Weitere Optionen",
+        "No items match your search." => "Es wurden keine Suchergebnisse gefunden.",
+        "Search is complete. There are no results to display." => {
+            "Die Suche ist beendet. Es liegen keine Ergebnisse vor."
+        }
+        "No Results" => "Keine Ergebnisse",
+        "This folder is empty." => "Dieser Ordner ist leer.",
+        "System" => "System",
+        "Local Disk" => "Lokaler Datenträger",
+        "Disconnect" => "Trennen",
+        "Lock drive" => "Laufwerk sperren",
+        "Safely remove device" => "Gerät sicher entfernen",
+        "Connect to Server…" => "Mit Server verbinden…",
+        "Map network drive…" => "Netzlaufwerk verbinden…",
+        "Search for network computers" => "Computer im Netzwerk suchen",
+        "Devices and drives" => "Geräte und Laufwerke",
+        "Network locations" => "Netzwerkadressen",
+        "Files Stored on This Computer" => "Auf diesem Computer gespeicherte Dateien",
+        "Hard Disk Drives" => "Festplatten",
+        "Devices with Removable Storage" => "Geräte mit Wechselmedien",
+        "Network Drives" => "Netzlaufwerke",
+        "Free Space" => "Freier Speicherplatz",
+        "Total Size" => "Gesamtgröße",
+        "Disconnected" => "Nicht verbunden",
+        "{free} free of {total}" => "{free} frei von {total}",
+        "Not mounted" => "Nicht eingehängt",
+        "View" => "Ansicht",
+        "Tools" => "Extras",
+        "Help" => "Hilfe",
+        "New" => "Neu",
+        "Create shortcut" => "Verknüpfung erstellen",
+        "Delete" => "Löschen",
+        "Rename" => "Umbenennen",
+        "Open new window" => "Neues Fenster öffnen",
+        "Undo" => "Rückgängig",
+        "Cut" => "Ausschneiden",
+        "Paste" => "Einfügen",
+        "Select All" => "Alles auswählen",
+        "Invert Selection" => "Markierung umkehren",
+        "Invert selection" => "Auswahl umkehren",
+        "Status Bar" => "Statusleiste",
+        "Explorer Bar" => "Explorer-Leiste",
+        "Search" => "Suchen",
+        "Common Tasks" => "Aufgaben",
+        "Arrange Icons By" => "Symbole anordnen nach",
+        "Go To" => "Wechseln zu",
+        "Back" => "Zurück",
+        "Forward" => "Vorwärts",
+        "Up One Level" => "Übergeordneter Ordner",
+        "Up" => "Nach oben",
+        "Add to Favorites" => "Zu Favoriten hinzufügen",
+        "Views" => "Ansichten",
+        "Recent locations" => "Zuletzt besuchte Orte",
+        "Address" => "Adresse",
+        "Go" => "Wechseln zu",
+        "Locations" => "Orte",
+        "System Tasks" => "Systemaufgaben",
+        "File and Folder Tasks" => "Datei- und Ordneraufgaben",
+        "Other Places" => "Andere Orte",
+        "Details" => "Details",
+        "View drive information" => "Laufwerkinformationen anzeigen",
+        "Eject this disk" => "Datenträger auswerfen",
+        "Make a new folder" => "Neuen Ordner erstellen",
+        "Paste files here" => "Dateien hier einfügen",
+        "Rename the selected items" => "Elemente umbenennen",
+        "Move the selected items" => "Elemente verschieben",
+        "Copy the selected items" => "Elemente kopieren",
+        "Compress the selected items" => "Elemente komprimieren",
+        "Delete the selected items" => "Elemente löschen",
+        "Rename this folder" => "Ordner umbenennen",
+        "Move this folder" => "Ordner verschieben",
+        "Copy this folder" => "Ordner kopieren",
+        "Compress this folder" => "Ordner komprimieren",
+        "Delete this folder" => "Ordner löschen",
+        "Rename this file" => "Datei umbenennen",
+        "Move this file" => "Datei verschieben",
+        "Copy this file" => "Datei kopieren",
+        "Compress this file" => "Datei komprimieren",
+        "Delete this file" => "Datei löschen",
+        "My Network Places" => "Netzwerkumgebung",
+        "System Folder" => "Systemordner",
+        "Expand or collapse" => "Auf- oder zuklappen",
+        "All or part of the file name:" => "Gesamter oder Teil des Dateinamens:",
+        "Search in subfolders" => "Unterordner durchsuchen",
+        "Search in file contents" => "Dateiinhalte durchsuchen",
+        "Clear" => "Zurücksetzen",
+        "Network" => "Netzwerk",
+        "Actions" => "Aktionen",
+        "Sort By" => "Sortieren nach",
+        "Sort by" => "Sortieren nach",
+        "New Folder" => "Neuer Ordner",
+        "New Window" => "Neues Fenster",
+        "New Tab" => "Neuer Tab",
+        "Get Info" => "Informationen",
+        "Enclosing Folder" => "Übergeordneter Ordner",
+        "Show Sidebar" => "Seitenleiste einblenden",
+        "Large icons" => "Große Symbole",
+        "List" => "Liste",
+        "Tiles" => "Kacheln",
+        "Icons" => "Symbole",
+        "Name" => "Name",
+        "Modified" => "Geändert",
+        "Ascending" => "Aufsteigend",
+        "Descending" => "Absteigend",
+        "New Text Document.txt" => "Neues Textdokument.txt",
+        "Compressed (zipped) folder" => "ZIP-komprimierter Ordner",
+        "Desktop (create shortcut)" => "Desktop (Verknüpfung erstellen)",
+        "Open in New Window" => "In neuem Fenster öffnen",
+        "Open in New Tab" => "In neuem Tab öffnen",
+        "Open with…" => "Öffnen mit…",
+        "Open with..." => "Öffnen mit…",
+        "Pin to Quick access" => "An Schnellzugriff anheften",
+        "Extract Here" => "Hier entpacken",
+        "Extract All" => "Alle extrahieren",
+        "Extract all" => "Alle extrahieren",
+        "Send to" => "Senden an",
+        "Compress" => "Komprimieren",
+        "Compress “{name}”" => "„{name}“ komprimieren",
+        "Duplicate" => "Duplizieren",
+        "Make Alias" => "Alias erzeugen",
+        "Quick Look" => "Übersicht",
+        "Preview" => "Vorschau",
+        "Copy path" => "Pfad kopieren",
+        "Drag to another app…" => "In ein anderes Programm ziehen…",
+        "Browse archive…" => "Archiv durchsuchen…",
+        "Open terminal here" => "Terminal hier öffnen",
+        "Delete permanently…" => "Endgültig löschen…",
+        "Folder in the sidebar" => "Ordner in der Seitenleiste",
+        "Show hidden files" => "Versteckte Dateien anzeigen",
+        "Two folders side by side" => "Zwei Ordner nebeneinander",
+        "RiceField tools" => "RiceField-Werkzeuge",
+        "Transfers and history…" => "Übertragungen und Verlauf…",
+        "Appearance" => "Aussehen",
+        "Automatic (follow RiceBowl)" => "Automatisch (wie RiceBowl)",
+        "Share" => "Freigeben",
+        "Minimize the Ribbon" => "Menüband minimieren",
+        "Expand the Ribbon" => "Menüband erweitern",
+        "Open new tab" => "Neuen Tab öffnen",
+        "Clipboard" => "Zwischenablage",
+        "Move to" => "Verschieben nach",
+        "Copy to" => "Kopieren nach",
+        "Organize" => "Organisieren",
+        "New item" => "Neues Element",
+        "Zip" => "ZIP",
+        "Send" => "Senden",
+        "Navigation pane" => "Navigationsbereich",
+        "Preview pane" => "Vorschaufenster",
+        "Panes" => "Bereiche",
+        "Layout" => "Layout",
+        "Current view" => "Aktuelle Ansicht",
+        "Hidden items" => "Ausgeblendete Elemente",
+        "Show/hide" => "Ein-/ausblenden",
+        "Select none" => "Nichts auswählen",
+        "Select" => "Auswählen",
+        "Options" => "Optionen",
+        "Location" => "Speicherort",
+        "Quick access" => "Schnellzugriff",
+        "Search {name}" => "{name} durchsuchen",
+        "Edit" => "Bearbeiten",
+        "Tags…" => "Tags…",
+        _ => source,
+    }
+}
+
+/// "Ctrl+Shift+N" as a German keyboard names the keys.
+pub fn keys(shortcut: &str) -> String {
+    if !german() {
+        return shortcut.to_owned();
+    }
+    shortcut
+        .split('+')
+        .map(|key| match key {
+            "Ctrl" => "Strg",
+            "Shift" => "Umschalt",
+            "Del" => "Entf",
+            "Left" => "Links",
+            "Right" => "Rechts",
+            "Up" => "Hoch",
+            "Space" => "Leertaste",
+            other => other,
+        })
+        .collect::<Vec<_>>()
+        .join("+")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_shells_are_translated_and_keep_their_placeholders() {
+        for (english, german) in [
+            ("This PC", "Dieser PC"),
+            ("File and Folder Tasks", "Datei- und Ordneraufgaben"),
+            ("{free} free of {total}", "{free} frei von {total}"),
+            ("{count} items", "{count} Elemente"),
+        ] {
+            assert_eq!(translate(Language::German, english), german);
+            assert_eq!(translate(Language::English, english), english);
+        }
+    }
 
     #[test]
     fn locale_priority_and_language_fallback() {

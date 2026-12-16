@@ -47,6 +47,79 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+mod native;
+pub(crate) use native::dress;
+
+/// What the first frame needs: settings, look and window frame belong together.
+pub struct Startup {
+    config: Config,
+    theme: Theme,
+    theme_file: Option<PathBuf>,
+    status: Option<(String, bool)>,
+}
+
+impl Startup {
+    /// Explicit command line choices win, then the running RiceBowl session
+    /// (unless the user fixed a look), then the saved look.
+    pub fn new(selected: Option<String>, theme_file: Option<PathBuf>) -> Self {
+        let config = Config::load();
+        let session = (selected.is_none() && theme_file.is_none() && config.follow_rice)
+            .then(native::menus::session_profile)
+            .flatten();
+        let selected = selected.or_else(|| {
+            (theme_file.is_none() && config.follow_rice)
+                .then(session_theme_id)
+                .flatten()
+        });
+        let theme_file = theme_file.or_else(|| session.clone()).or_else(|| {
+            // CLI overrides saved themes; only editor-owned files inside the
+            // user config directory are restored automatically.
+            if selected.is_some() {
+                return None;
+            }
+            let saved = config.custom_theme_file.as_ref()?;
+            let root = config::config_file().parent()?.join("themes");
+            (saved.parent() == Some(root.as_path())
+                && saved.extension().is_some_and(|ext| ext == "toml"))
+            .then(|| saved.clone())
+        });
+        // Never open a user-selected TOML path during GUI construction: a
+        // disconnected mount or hung FUSE file must not block the first frame.
+        // The session profile is RiceBowl's own small file on the local
+        // runtime directory; reading it now avoids a flash of another look.
+        let (mut theme, mut status) = starting_theme(
+            startup_theme_id(&config.theme, selected.as_deref()),
+            theme_file.is_some(),
+        );
+        if let Some(profile) = session
+            .as_deref()
+            .and_then(|file| Theme::from_file(file).ok())
+        {
+            theme = profile;
+            status = None;
+        }
+        Self {
+            config,
+            theme,
+            theme_file,
+            status,
+        }
+    }
+
+    /// Native shells draw their own title bar.
+    pub fn draws_frame(&self) -> bool {
+        native::Skin::of(&self.theme).is_some()
+    }
+}
+
+/// RiceBowl names its rice to every program it starts.
+fn session_theme_id() -> Option<String> {
+    ["RICEBOWL_RICE", "RICEBOWL_THEME"]
+        .into_iter()
+        .find_map(|key| crate::theme::ricebowl_id(&std::env::var(key).ok()?))
+        .map(str::to_owned)
+}
+
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(350);
 const FOREGROUND_REFRESH_INTERVAL: Duration = Duration::from_secs(3);
 const BACKGROUND_REFRESH_INTERVAL: Duration = Duration::from_secs(15);
@@ -118,6 +191,17 @@ fn compute_volume_usage(volumes: &[filesystem::MountedVolume]) -> HashMap<PathBu
         }
     }
     usage
+}
+
+/// Free and total bytes of each mounted volume. Only call it with volumes
+/// that answer: the question blocks on a silent server.
+fn compute_volume_space<'a>(
+    paths: impl Iterator<Item = &'a PathBuf>,
+) -> HashMap<PathBuf, (u64, u64)> {
+    paths
+        .filter_map(|path| Some((path.clone(), filesystem::volume_space_info(path)?)))
+        .filter(|(_, (_, total))| *total > 0)
+        .collect()
 }
 
 fn immediate_subfolders(path: &Path, show_hidden: bool) -> Vec<(String, PathBuf)> {
@@ -1138,6 +1222,8 @@ enum RefreshResult {
     Places(Vec<(&'static str, PathBuf)>),
     Volumes(Vec<filesystem::MountedVolume>),
     VolumeUsage(HashMap<PathBuf, f32>),
+    /// Free and total bytes, sent apart for local and for network volumes.
+    VolumeSpace(HashMap<PathBuf, (u64, u64)>),
     Folders(Vec<(u64, PathBuf, Option<SystemTime>)>),
     Templates(Vec<(String, PathBuf)>),
     Devices(Vec<crate::udisks2::DeviceVolume>),
@@ -1902,6 +1988,8 @@ fn current_theme_reload(
     pending_generation == Some(result.generation) && active_path == Some(result.path.as_path())
 }
 
+const LOADING_THEME: &str = "Loading external TOML theme in the background…";
+
 /// First frame must depend only on bundled theme data, never an external path.
 fn startup_theme_id<'a>(saved: &'a str, requested: Option<&'a str>) -> &'a str {
     requested.unwrap_or(saved)
@@ -1909,22 +1997,11 @@ fn startup_theme_id<'a>(saved: &'a str, requested: Option<&'a str>) -> &'a str {
 
 fn starting_theme(configured: &str, external: bool) -> (Theme, Option<(String, bool)>) {
     match Theme::builtin(configured) {
-        Some(theme) => (
-            theme,
-            external.then(|| {
-                (
-                    "Loading external TOML theme in the background…".into(),
-                    false,
-                )
-            }),
-        ),
+        Some(theme) => (theme, external.then(|| (LOADING_THEME.into(), false))),
         None => (
             Theme::builtin("win7").expect("bundled theme"),
             Some(if external {
-                (
-                    "Loading external TOML theme in the background…".into(),
-                    false,
-                )
+                (LOADING_THEME.into(), false)
             } else {
                 (format!("Unknown theme: {configured}"), true)
             }),
@@ -2124,6 +2201,7 @@ pub struct Explorer {
     cancel: Arc<AtomicBool>,
     volumes: Vec<filesystem::MountedVolume>,
     volume_usage: HashMap<PathBuf, f32>,
+    volume_space: HashMap<PathBuf, (u64, u64)>,
     device_volumes: Vec<crate::udisks2::DeviceVolume>,
     last_refresh_check: Instant,
     places: Vec<(&'static str, PathBuf)>,
@@ -2156,38 +2234,23 @@ pub struct Explorer {
     win10_ribbon_page: RibbonPage,
     win10_ribbon_expanded: bool,
     win10_advanced_open: bool,
+    native: native::State,
 }
 
 impl Explorer {
     pub fn new(
         context: &egui::Context,
-        selected_theme: Option<String>,
-        theme_file: Option<PathBuf>,
+        startup: Startup,
         locations: Vec<Location>,
         separate_window: bool,
         file_manager_service: bool,
     ) -> Self {
-        let config = Config::load();
-        let explicit_builtin = selected_theme.is_some();
-        // CLI overrides saved themes; only editor-owned files inside the user
-        // config directory are restored automatically on next startup.
-        let theme_file = theme_file.or_else(|| {
-            if explicit_builtin {
-                return None;
-            }
-            let saved = config.custom_theme_file.as_ref()?;
-            let root = config::config_file().parent()?.join("themes");
-            (saved.parent() == Some(root.as_path())
-                && saved.extension().is_some_and(|ext| ext == "toml"))
-            .then(|| saved.clone())
-        });
-        // Never open a user-selected TOML path during GUI construction: a
-        // disconnected mount or hung FUSE file must not block the first frame.
-        // Start with an available builtin and load custom content on a worker.
-        let (theme, status) = starting_theme(
-            startup_theme_id(&config.theme, selected_theme.as_deref()),
-            theme_file.is_some(),
-        );
+        let Startup {
+            config,
+            theme,
+            theme_file,
+            status,
+        } = startup;
         theme.apply(context);
         let theme_file_state = None;
 
@@ -2437,6 +2500,7 @@ impl Explorer {
                 network: false,
             }],
             volume_usage: HashMap::new(),
+            volume_space: HashMap::new(),
             device_volumes: Vec::new(),
             last_refresh_check: Instant::now() - Duration::from_secs(30),
             places: vec![("Home", config::home()), ("Filesystem", PathBuf::from("/"))],
@@ -2468,6 +2532,7 @@ impl Explorer {
             win10_ribbon_page: RibbonPage::Home,
             win10_ribbon_expanded: true,
             win10_advanced_open: false,
+            native: native::State::default(),
         };
         if startup_locations.is_empty() {
             explorer.new_tab(config::home());
@@ -2890,6 +2955,9 @@ impl Explorer {
 
     fn file_command(&mut self, command: FileCommand) {
         match command {
+            FileCommand::NewFolder if self.native_skin().is_some() => {
+                self.native_new_folder();
+            }
             FileCommand::NewFolder => {
                 self.dialog = Some(Dialog::Name {
                     mode: NameMode::Folder(self.current().path.clone()),
@@ -3424,7 +3492,13 @@ impl Explorer {
         };
         let mut command = Command::new(program);
         command.arg("--separate-window");
-        if let Some(path) = self.theme_file.as_ref() {
+        if self.config.follow_rice
+            && self.theme_file.is_some()
+            && self.theme_file == native::menus::session_profile()
+        {
+            // The new window finds the session's look by itself, in time for
+            // its first frame.
+        } else if let Some(path) = self.theme_file.as_ref() {
             command.arg("--theme-file").arg(path);
         } else {
             command.arg("--theme").arg(&self.theme.id);
@@ -3468,6 +3542,17 @@ impl Explorer {
         let tab = &mut self.tabs[index];
         let cancel = tab.next_scan_token();
         tab.generation += 1;
+        if tab.remote_uri.is_none() && native::is_computer(&tab.path) {
+            // The drive overview is drawn from the list of volumes.
+            tab.cancel_view();
+            tab.entries = Arc::default();
+            tab.visible.clear();
+            tab.selected.clear();
+            tab.error = None;
+            tab.scan_warning = None;
+            tab.loading = false;
+            return;
+        }
         tab.loading = true;
         tab.error = None;
         tab.scan_warning = None;
@@ -4490,11 +4575,22 @@ impl Explorer {
                         .filter(|(_, path)| !network_mounts::covers(&unreachable, path))
                         .collect();
                     let _ = sender.send(times(answering));
+                    let _ = sender.send(RefreshResult::VolumeSpace(compute_volume_space(
+                        mounts
+                            .iter()
+                            .filter(|mount| !network_mounts::covers(&unreachable, mount)),
+                    )));
                     let _ = sender.send(RefreshResult::NetworkDone);
                     context.request_repaint();
                 });
             }
             send(RefreshResult::VolumeUsage(compute_volume_usage(&volumes)));
+            send(RefreshResult::VolumeSpace(compute_volume_space(
+                volumes
+                    .iter()
+                    .filter(|volume| !volume.network)
+                    .map(|volume| &volume.path),
+            )));
             send(times(local));
             send(RefreshResult::Templates(config::list_templates()));
             send(RefreshResult::Devices(crate::udisks2::volumes()));
@@ -4597,8 +4693,13 @@ impl Explorer {
             }
             return;
         }
+        if native::is_computer(&self.current().path) {
+            return;
+        }
         if let Some(parent) = self.current().path.parent().map(Path::to_path_buf) {
             self.navigate(parent);
+        } else if self.native_skin().is_some() {
+            self.navigate(PathBuf::from(native::COMPUTER));
         }
     }
 
@@ -4743,11 +4844,14 @@ impl Explorer {
             }
             self.theme_reload_pending = None;
             self.theme_file_state = message.fingerprint;
+            self.status.take_if(|(text, _)| text == LOADING_THEME);
             match message.theme {
                 Ok(Some(theme)) => {
                     self.theme = theme;
                     self.theme.apply(context);
-                    self.status = Some(("External TOML theme reloaded".into(), false));
+                    if self.native_skin().is_none() {
+                        self.status = Some(("External TOML theme reloaded".into(), false));
+                    }
                 }
                 Ok(None) => {}
                 Err(error) => {
@@ -4782,6 +4886,10 @@ impl Explorer {
                             true,
                         ));
                     }
+                    // A second window is normal: the first one keeps the
+                    // history, so a held lock is nothing to warn about.
+                    transfer_history::Event::SaveError(error)
+                        if error.ends_with("(os error 11)") => {}
                     transfer_history::Event::SaveError(error) => {
                         self.status = Some((
                             format!("Transfer history could not be saved: {error}"),
@@ -5080,6 +5188,7 @@ impl Explorer {
                 RefreshResult::Places(places) => self.places = places,
                 RefreshResult::Volumes(volumes) => self.volumes = volumes,
                 RefreshResult::VolumeUsage(usage) => self.volume_usage = usage,
+                RefreshResult::VolumeSpace(space) => self.volume_space.extend(space),
                 RefreshResult::Templates(templates) => self.templates = templates,
                 RefreshResult::Devices(devices) => self.device_volumes = devices,
                 RefreshResult::LocalDone => self.refresh_in_flight = false,
@@ -6850,6 +6959,9 @@ impl Explorer {
     }
 
     fn request_desktop_paste(&mut self, mode: PasteMode) {
+        if native::is_computer(&self.current().path) {
+            return;
+        }
         if self.pending_paste.is_some() {
             return;
         }
@@ -7066,6 +7178,7 @@ impl Explorer {
             self.theme_reload_pending = None;
             self.config.theme = id.to_owned();
             self.config.custom_theme_file = None;
+            self.config.follow_rice = false;
             self.dirty_config = true;
             self.theme.apply(context);
         }
@@ -7222,7 +7335,8 @@ impl Explorer {
         // switch leaves an address/search widget holding keyboard focus.
         // Never dispatch them through an active modal dialog, however.
         if ctrl && n && !alt && self.dialog.is_none() {
-            if shift {
+            // Windows and macOS: Ctrl+N is a window, Ctrl+Shift+N a folder.
+            if shift != self.native_skin().is_some() {
                 self.navigation_command(NavigationCommand::NewWindow);
             } else {
                 self.file_command(FileCommand::NewFolder);
@@ -7456,7 +7570,9 @@ impl Explorer {
                 .unwrap_or_default()
                 .to_string_lossy()
                 .into_owned();
-            if self.config.view != "grid" && self.current().remote_uri.is_none() {
+            if (self.config.view != "grid" || self.native_skin().is_some())
+                && self.current().remote_uri.is_none()
+            {
                 self.inline_rename = Some((path.clone(), name, true));
             } else {
                 self.dialog = Some(Dialog::Name {
@@ -9831,7 +9947,6 @@ impl Explorer {
         } else {
             170.0
         };
-        let remote = self.current().remote_uri.is_some();
         let search = ui.add_enabled(
             true,
             egui::TextEdit::singleline(&mut self.current_mut().query)
@@ -9847,33 +9962,12 @@ impl Explorer {
             self.focus_search = false;
         }
         if search.changed() {
-            self.current_mut().selected.clear();
-            if remote || self.current().recursive_search || self.current().content_search {
-                self.current().cancel_scan();
-                self.current_mut().search_pending = Some(Instant::now());
-            } else if self.current().entries.len() >= BACKGROUND_VIEW_THRESHOLD {
-                // Coalesce rapid keystrokes before starting an expensive sort.
-                let tab = self.current_mut();
-                tab.cancel_view();
-                tab.selected.clear();
-                tab.visible.clear();
-                tab.search_pending = Some(Instant::now());
-            } else {
-                self.rebuild_visible(self.active);
-            }
+            self.query_changed();
         }
         if !self.current().query.is_empty()
             && ui.small_button("×").on_hover_text("Clear search").clicked()
         {
-            self.current_mut().query.clear();
-            self.current_mut().search_pending = None;
-            self.current_mut().cancel_view();
-            self.current_mut().selected.clear();
-            if remote || self.current().recursive_search || self.current().content_search {
-                self.scan(self.active);
-            } else {
-                self.rebuild_visible(self.active);
-            }
+            self.clear_query();
             ui.memory_mut(|memory| memory.request_focus(search.id));
         }
         if aero {
@@ -9883,6 +9977,36 @@ impl Explorer {
             });
         } else {
             self.search_scope_buttons(ui);
+        }
+    }
+
+    /// Start or postpone the search after the text changed.
+    fn query_changed(&mut self) {
+        let tab = self.current_mut();
+        tab.selected.clear();
+        if tab.remote_uri.is_some() || tab.recursive_search || tab.content_search {
+            tab.cancel_scan();
+            tab.search_pending = Some(Instant::now());
+        } else if tab.entries.len() >= BACKGROUND_VIEW_THRESHOLD {
+            // Coalesce rapid keystrokes before starting an expensive sort.
+            tab.cancel_view();
+            tab.visible.clear();
+            tab.search_pending = Some(Instant::now());
+        } else {
+            self.rebuild_visible(self.active);
+        }
+    }
+
+    fn clear_query(&mut self) {
+        let tab = self.current_mut();
+        tab.query.clear();
+        tab.search_pending = None;
+        tab.cancel_view();
+        tab.selected.clear();
+        if tab.remote_uri.is_some() || tab.recursive_search || tab.content_search {
+            self.scan(self.active);
+        } else {
+            self.rebuild_visible(self.active);
         }
     }
 
@@ -11291,7 +11415,9 @@ impl Explorer {
                 // The XP shell starts with the folder view, not two rows of
                 // modern commands. Advanced tools remain available via Tools
                 // -> Show RiceField tools, without losing any functionality.
-                let show_toolbox = if theme.shell_kind() == ShellKind::Chromeos {
+                let show_toolbox = if let Some(open) = self.native_toolbox() {
+                    open
+                } else if theme.shell_kind() == ShellKind::Chromeos {
                     self.chromeos_advanced_open
                 } else if theme.shell_kind() == ShellKind::Classic {
                     self.classic98_advanced_open
@@ -12019,6 +12145,13 @@ impl Explorer {
         if response.secondary_clicked() && self.active != tab_index {
             self.tab_command(TabCommand::Activate(tab_index));
         }
+        if let Some(skin) = self.native_skin() {
+            if response.secondary_clicked() {
+                self.tabs[tab_index].selected.clear();
+            }
+            self.native_popup(&response, skin, |this, ui| this.native_blank_menu(ui, skin));
+            return;
+        }
         response.context_menu(|ui| {
             ui.set_min_width(205.0);
             let parent = self.tabs[tab_index].path.clone();
@@ -12149,6 +12282,13 @@ impl Explorer {
                 ui.make_persistent_id(("file_selection_background", self.tabs[index].id)),
                 egui::Sense::click(),
             );
+            if let Some(skin) = self.native_skin() {
+                let filtered =
+                    !self.tabs[index].query.is_empty() || self.config.active_filter_count() > 0;
+                self.native_empty(ui, skin, filtered);
+                self.blank_area_context_menu(background, index);
+                return;
+            }
             ui.vertical_centered(|ui| {
                 ui.add_space(64.0);
                 let empty_text = if !self.tabs[index].query.is_empty()
@@ -12658,25 +12798,35 @@ impl Explorer {
         } else {
             1
         };
-        if tab_index == self.active {
-            self.last_grid_columns = columns;
-        }
+        let skin = self.native_skin();
+        let cells = skin.map(|skin| native::cells(skin, &self.config.view, zoom, width));
+        let columns = cells.map_or(columns, |cells| cells.columns);
         let visible = self.tabs[tab_index].visible.len();
-        let row_height = if grid {
+        let row_height = if let Some(cells) = cells {
+            cells.height
+        } else if grid {
             (98.0 * zoom).clamp(64.0, 196.0)
         } else if compact {
             (self.theme.metrics.row_height * zoom).clamp(20.0, 56.0)
         } else {
             (self.theme.metrics.row_height * zoom).clamp(20.0, 64.0)
         };
+        if tab_index == self.active {
+            self.last_grid_columns = columns;
+        }
         let rows = visible.div_ceil(columns);
-        if !grid && !compact {
-            let change_sort = shell_renderer::sort_header(
-                ui,
-                &self.theme,
-                &self.config.sort_by,
-                self.config.descending,
-            );
+        if cells.map_or(!grid && !compact, |cells| cells.header) {
+            let change_sort = if let (Some(skin), Some(cells)) = (skin, cells) {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                self.native_header(ui, skin, cells.pad)
+            } else {
+                shell_renderer::sort_header(
+                    ui,
+                    &self.theme,
+                    &self.config.sort_by,
+                    self.config.descending,
+                )
+            };
             if let Some(sort) = change_sort {
                 if self.config.sort_by == sort {
                     self.config.descending = !self.config.descending;
@@ -12690,7 +12840,12 @@ impl Explorer {
                     self.rebuild_visible(index);
                 }
             }
-            ui.separator();
+            if cells.is_none() {
+                ui.separator();
+            }
+        }
+        if let Some(cells) = cells {
+            ui.spacing_mut().item_spacing = cells.gap;
         }
         let tab_id = self.tabs[tab_index].id;
         let scan_generation = self.tabs[tab_index].generation;
@@ -12751,7 +12906,9 @@ impl Explorer {
                 (target_row as f32 * row_stride - row_stride * 2.0).max(0.0),
             );
         }
-        let cell_width = if grid {
+        let cell_width = if let Some(cells) = cells {
+            cells.width
+        } else if grid {
             tile
         } else if compact {
             compact_width
@@ -12762,7 +12919,13 @@ impl Explorer {
         let output = scroll_area.show_rows(ui, row_height, rows, |ui, range| {
             for row in range {
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if let Some(cells) = cells {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        ui.add_space(cells.pad);
+                        ui.spacing_mut().item_spacing.x = cells.gap.x;
+                    } else {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                    }
                     for col in 0..columns {
                         let visible_index = row * columns + col;
                         let entry = self.tabs[tab_index]
@@ -12779,7 +12942,7 @@ impl Explorer {
                                 FileCellLayout {
                                     width: cell_width,
                                     height: row_height,
-                                    grid,
+                                    grid: cells.map_or(grid, |cells| !cells.header),
                                     row_index: visible_index,
                                     diff,
                                 },
@@ -12844,21 +13007,31 @@ impl Explorer {
         item: FileCellLayout,
     ) -> Rect {
         let selected = self.tabs[tab_index].selected.contains(&entry.path);
-        let thumbnail = if item.grid {
+        let skin = self.native_skin();
+        let pictures = match skin {
+            Some(_) => matches!(self.config.view.as_str(), "grid" | "tiles"),
+            None => item.grid,
+        };
+        let thumbnail = if pictures {
             self.thumbnails.request(entry)
         } else {
             None
         };
-        let (rect, response) =
-            shell_renderer::file_cell(ui, entry, &self.theme, selected, item, thumbnail);
-        let is_renaming = !item.grid
+        let (rect, response) = match skin {
+            Some(skin) => self.native_cell(ui, entry, skin, selected, item, thumbnail),
+            None => shell_renderer::file_cell(ui, entry, &self.theme, selected, item, thumbnail),
+        };
+        let is_renaming = (!item.grid || skin.is_some())
             && tab_index == self.active
             && self
                 .inline_rename
                 .as_ref()
                 .is_some_and(|(target, _, _)| target == &entry.path);
         if is_renaming {
-            let name_rect = inline_rename_rect(rect, &self.theme, self.config.view == "compact");
+            let name_rect = match skin {
+                Some(skin) => self.native_rename_rect(skin, rect),
+                None => inline_rename_rect(rect, &self.theme, self.config.view == "compact"),
+            };
             ui.painter()
                 .rect_filled(name_rect, 2.0, self.theme.palette.panel());
             let edit_id =
@@ -12974,6 +13147,12 @@ impl Explorer {
                     self.activate(entry);
                 }
             }
+        }
+        if let Some(skin) = self.native_skin() {
+            self.native_popup(&response, skin, |this, ui| {
+                this.native_entry_menu(ui, skin, entry, index);
+            });
+            return rect;
         }
         response.context_menu(|ui| {
             ui.set_min_width(210.0);
@@ -13622,6 +13801,7 @@ impl Explorer {
                             egui::ScrollArea::vertical()
                                 .max_height(max_body)
                                 .show(ui, |ui| {
+                                    let swapped = native::Skin::of(&self.theme).is_some();
                                     for (group, rows) in SHORTCUT_GROUPS {
                                         let group_matches = !needle.is_empty()
                                             && group.to_lowercase().contains(&needle);
@@ -13646,6 +13826,11 @@ impl Explorer {
                                             .striped(true)
                                             .show(ui, |ui| {
                                                 for (keys, desc) in matching {
+                                                    let keys = match keys {
+                                                        "Ctrl+N" if swapped => "Ctrl+Shift+N",
+                                                        "Ctrl+Shift+N" if swapped => "Ctrl+N",
+                                                        keys => keys,
+                                                    };
                                                     ui.monospace(keys);
                                                     ui.label(desc);
                                                     ui.end_row();
@@ -15100,9 +15285,11 @@ impl Explorer {
             match outcome {
                 theme_editor::Outcome::Close => self.dialog = None,
                 theme_editor::Outcome::Activate { path, theme } => {
+                    self.config.follow_rice = false;
                     self.config.theme = theme.id.clone();
                     self.config.custom_theme_file = Some(path.clone());
                     self.theme = *theme;
+                    self.theme.native = false;
                     self.theme_file = Some(path.clone());
                     self.theme_file_state = None;
                     self.theme_reload_pending = None;
@@ -15258,6 +15445,16 @@ impl Drop for Explorer {
 }
 
 impl eframe::App for Explorer {
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        if self.native_skin().is_some() {
+            // Rounded corners let the desktop shine through.
+            return [0.0; 4];
+        }
+        let mut color = visuals.window_fill().to_opaque().to_normalized_gamma_f32();
+        color[3] = 1.0;
+        color
+    }
+
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         if std::mem::take(&mut self.release_primary) {
             raw_input.events.push(egui::Event::PointerButton {
@@ -15331,7 +15528,7 @@ impl eframe::App for Explorer {
         let all_local_watched = self.dir_watcher.as_ref().is_some_and(|watcher| {
             self.tabs
                 .iter()
-                .filter(|tab| tab.remote_uri.is_none())
+                .filter(|tab| tab.remote_uri.is_none() && !native::is_computer(&tab.path))
                 .all(|tab| watcher.is_watching(&tab.path))
         });
         if !self.refresh_in_flight
@@ -15344,7 +15541,7 @@ impl eframe::App for Explorer {
             let folders: Vec<_> = self
                 .tabs
                 .iter()
-                .filter(|tab| tab.remote_uri.is_none())
+                .filter(|tab| tab.remote_uri.is_none() && !native::is_computer(&tab.path))
                 .map(|tab| (tab.id, tab.path.clone()))
                 .collect();
             self.refresh_in_flight = true;
@@ -15352,8 +15549,9 @@ impl eframe::App for Explorer {
             self.last_refresh_check = Instant::now();
         }
         // Live Linux inotify auto-refresh for the active local directory.
-        let active_local =
-            (self.current().remote_uri.is_none()).then(|| self.current().path.clone());
+        let active_local = (self.current().remote_uri.is_none()
+            && !native::is_computer(&self.current().path))
+        .then(|| self.current().path.clone());
         match active_local {
             Some(path) => {
                 if self
@@ -15425,16 +15623,21 @@ impl eframe::App for Explorer {
                 !input.raw.dropped_files.is_empty(),
             )
         });
-        self.chrome_region(ui, true);
-        self.recovery_banner(ui);
-        self.transfer_strip(ui);
-        if self.theme.shell.status_bar.unwrap_or(true) {
-            self.status_bar(ui);
+        self.native_sync(&context);
+        if let Some(skin) = self.native_skin() {
+            self.native_shell(ui, skin);
+        } else {
+            self.chrome_region(ui, true);
+            self.recovery_banner(ui);
+            self.transfer_strip(ui);
+            if self.theme.shell.status_bar.unwrap_or(true) {
+                self.status_bar(ui);
+            }
+            self.chrome_region(ui, false);
+            self.sidebar(ui);
+            self.preview_panel(ui);
+            self.main_panel(ui);
         }
-        self.chrome_region(ui, false);
-        self.sidebar(ui);
-        self.preview_panel(ui);
-        self.main_panel(ui);
         self.thumbnails.dispatch();
         self.thumbnails.release_idle_cache();
         self.quick_look_window(&context);

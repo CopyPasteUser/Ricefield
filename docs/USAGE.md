@@ -345,8 +345,9 @@ Legacy themes retain their defaults. There is no arbitrary runtime Rust loader.
 
 Launch with `--theme-file /absolute/path/to/rice.toml` for live reload. Updates
 are checked every three seconds; rejected changes retain the last working theme.
-The theme picker also offers **Reload external TOML**. Direct RiceBowl event sync
-is not implemented; a launcher can pass `--theme <profile> <folder>`.
+The theme picker also offers **Reload external TOML**. RiceBowl replaces its
+session profile when the rice changes, and open windows follow within seconds
+unless you chose a fixed theme (`follow_rice = false`).
 
 Preferences live at `$XDG_CONFIG_HOME/ricefield/config.toml`, defaulting to
 `~/.config/ricefield/config.toml`; editor themes live in its `themes/`

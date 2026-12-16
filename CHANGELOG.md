@@ -2,6 +2,21 @@
 
 ## Unreleased — 1.1 preparation (not published)
 
+- **Windows 10, XP Luna and macOS Big Sur rebuilt close to their originals**:
+  own title bar (move, double-click to maximise, resize at the edges), ribbon
+  with folded pages, XP task pane with folder tree and search pane, Finder
+  sidebar and toolbar, native context menus, columns, dates and type names,
+  original artwork drawn for RiceField, light and dark Windows 10 and macOS,
+  English and German. RiceField's extra tools moved to **More options**.
+- **This PC / My Computer / Computer** (`computer:///`) shows the standard
+  folders, drives with used space, removable and network drives.
+- Inside a RiceBowl session the look follows the active rice, also while a
+  window is open. Choosing a theme fixes it; **More options → Appearance →
+  Automatic** follows the rice again.
+- In these three looks `Ctrl+N` opens a window and `Ctrl+Shift+N` creates a
+  folder, which is named in place.
+- A second RiceField window no longer reports the transfer history as broken.
+
 - Native **Wayland drag-out**: RiceField binds its own seat, pointer and
   `wl_data_device` on winit's Wayland connection (a second event queue on a
   worker thread) and starts a real compositor drag with a stacked-card icon.
