@@ -15,7 +15,7 @@ use crate::{
     journal::{self, Inspection as JournalInspection, State as JournalState},
     keyring, launch,
     location::Location,
-    metadata, open_with,
+    metadata, network_mounts, open_with,
     operation_queue::OperationQueue,
     portal, preview, remote_download, remote_upload, remote_upload_journal, remote_upload_sftp,
     remote_upload_smb,
@@ -50,6 +50,7 @@ use std::{
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(350);
 const FOREGROUND_REFRESH_INTERVAL: Duration = Duration::from_secs(3);
 const BACKGROUND_REFRESH_INTERVAL: Duration = Duration::from_secs(15);
+const NETWORK_CHECK_INTERVAL: Duration = Duration::from_secs(20);
 const MAX_RECENT_OPERATIONS: usize = transfer_history::MAX_RECORDS;
 const CLIPBOARD_WAIT: Duration = Duration::from_secs(2);
 const MAX_CLOSED_TABS: usize = 16;
@@ -1131,13 +1132,18 @@ struct RemotePreviewResult {
     result: Result<String, String>,
 }
 
-struct RefreshResult {
-    folders: Vec<(u64, PathBuf, Option<SystemTime>)>,
-    volumes: Vec<filesystem::MountedVolume>,
-    volume_usage: HashMap<PathBuf, f32>,
-    device_volumes: Vec<crate::udisks2::DeviceVolume>,
-    places: Vec<(&'static str, PathBuf)>,
-    templates: Vec<(String, PathBuf)>,
+/// Parts of the periodic inventory, sent as soon as each one is known: a slow
+/// disk, D-Bus service or network server never holds back the other parts.
+enum RefreshResult {
+    Places(Vec<(&'static str, PathBuf)>),
+    Volumes(Vec<filesystem::MountedVolume>),
+    VolumeUsage(HashMap<PathBuf, f32>),
+    Folders(Vec<(u64, PathBuf, Option<SystemTime>)>),
+    Templates(Vec<(String, PathBuf)>),
+    Devices(Vec<crate::udisks2::DeviceVolume>),
+    LocalDone,
+    Unreachable(HashSet<PathBuf>),
+    NetworkDone,
 }
 
 type OpenWithResult = Result<(String, Vec<open_with::Handler>), String>;
@@ -2129,6 +2135,10 @@ pub struct Explorer {
     last_grid_columns: usize,
     split_compare: bool,
     refresh_in_flight: bool,
+    network_refresh_in_flight: bool,
+    network_checked: Option<Instant>,
+    /// Network mounts whose server did not answer the last check.
+    unreachable_mounts: HashSet<PathBuf>,
     preview_path: Option<PathBuf>,
     preview_loading: bool,
     preview_content: Option<PreviewContent>,
@@ -2438,6 +2448,9 @@ impl Explorer {
             last_grid_columns: 1,
             split_compare: false,
             refresh_in_flight: false,
+            network_refresh_in_flight: false,
+            network_checked: None,
+            unreachable_mounts: HashSet::new(),
             preview_path: None,
             preview_loading: false,
             preview_content: None,
@@ -4425,7 +4438,91 @@ impl Explorer {
         }
     }
 
+    /// Read places, disks and folder times on workers. Network mounts get a
+    /// worker of their own, so a server that does not answer delays nothing.
+    fn start_inventory(&mut self, folders: Vec<(u64, PathBuf)>, context: &egui::Context) {
+        fn times(folders: Vec<(u64, PathBuf)>) -> RefreshResult {
+            RefreshResult::Folders(
+                folders
+                    .into_iter()
+                    .map(|(id, path)| {
+                        let modified = std::fs::metadata(&path)
+                            .and_then(|meta| meta.modified())
+                            .ok();
+                        (id, path, modified)
+                    })
+                    .collect(),
+            )
+        }
+        let check_network = !self.network_refresh_in_flight
+            && self
+                .network_checked
+                .is_none_or(|when| when.elapsed() >= NETWORK_CHECK_INTERVAL);
+        if check_network {
+            self.network_refresh_in_flight = true;
+            self.network_checked = Some(Instant::now());
+        }
+        let (sender, context) = (self.refresh_sender.clone(), context.clone());
+        thread::spawn(move || {
+            let send = |part| {
+                let _ = sender.send(part);
+                context.request_repaint();
+            };
+            send(RefreshResult::Places(config::sidebar_places()));
+            let volumes = filesystem::mounted_volumes();
+            send(RefreshResult::Volumes(volumes.clone()));
+            let mounts: Vec<PathBuf> = volumes
+                .iter()
+                .filter(|volume| volume.network)
+                .map(|volume| volume.path.clone())
+                .collect();
+            let (remote, local): (Vec<_>, Vec<_>) = folders
+                .into_iter()
+                .partition(|(_, path)| mounts.iter().any(|mount| path.starts_with(mount)));
+            if check_network {
+                let (sender, context) = (sender.clone(), context.clone());
+                thread::spawn(move || {
+                    let unreachable = network_mounts::unreachable(&mounts);
+                    let _ = sender.send(RefreshResult::Unreachable(unreachable.clone()));
+                    context.request_repaint();
+                    let answering = remote
+                        .into_iter()
+                        .filter(|(_, path)| !network_mounts::covers(&unreachable, path))
+                        .collect();
+                    let _ = sender.send(times(answering));
+                    let _ = sender.send(RefreshResult::NetworkDone);
+                    context.request_repaint();
+                });
+            }
+            send(RefreshResult::VolumeUsage(compute_volume_usage(&volumes)));
+            send(times(local));
+            send(RefreshResult::Templates(config::list_templates()));
+            send(RefreshResult::Devices(crate::udisks2::volumes()));
+            send(RefreshResult::LocalDone);
+        });
+    }
+
+    /// Strength of a sidebar row: a place on a silent server is greyed.
+    fn place_opacity(&self, path: &Path) -> f32 {
+        if network_mounts::covers(&self.unreachable_mounts, path) {
+            0.45
+        } else {
+            1.0
+        }
+    }
+
     fn navigate(&mut self, path: PathBuf) {
+        if network_mounts::covers(&self.unreachable_mounts, &path) {
+            // Listing it would block until the mount gives up. Ask again now;
+            // the row turns normal as soon as the server answers.
+            self.status = Some((
+                format!("{} is not reachable right now", path.display()),
+                true,
+            ));
+            self.network_checked = None;
+            self.last_refresh_check = Instant::now() - Duration::from_secs(30);
+            return;
+        }
         self.inline_rename = None;
         self.thumbnails.clear_pending();
         if path == self.current().path && self.current().remote_uri.is_none() {
@@ -4979,19 +5076,25 @@ impl Explorer {
             }
         }
         while let Ok(result) = self.refresh_receiver.try_recv() {
-            self.places = result.places;
-            self.templates = result.templates;
-            self.refresh_in_flight = false;
-            self.volumes = result.volumes;
-            self.volume_usage = result.volume_usage;
-            self.device_volumes = result.device_volumes;
-            for (tab_id, path, modified) in result.folders {
-                if let Some(index) = self.tabs.iter().position(|tab| {
-                    tab.id == tab_id && tab.path == path && tab.remote_uri.is_none()
-                }) && !self.tabs[index].loading
-                    && self.tabs[index].dir_mtime != modified
-                {
-                    self.scan(index);
+            match result {
+                RefreshResult::Places(places) => self.places = places,
+                RefreshResult::Volumes(volumes) => self.volumes = volumes,
+                RefreshResult::VolumeUsage(usage) => self.volume_usage = usage,
+                RefreshResult::Templates(templates) => self.templates = templates,
+                RefreshResult::Devices(devices) => self.device_volumes = devices,
+                RefreshResult::LocalDone => self.refresh_in_flight = false,
+                RefreshResult::Unreachable(mounts) => self.unreachable_mounts = mounts,
+                RefreshResult::NetworkDone => self.network_refresh_in_flight = false,
+                RefreshResult::Folders(folders) => {
+                    for (tab_id, path, modified) in folders {
+                        if let Some(index) = self.tabs.iter().position(|tab| {
+                            tab.id == tab_id && tab.path == path && tab.remote_uri.is_none()
+                        }) && !self.tabs[index].loading
+                            && self.tabs[index].dir_mtime != modified
+                        {
+                            self.scan(index);
+                        }
+                    }
                 }
             }
         }
@@ -10206,6 +10309,7 @@ impl Explorer {
                             SidebarSection::Favorites => {
                                 if theme.shell_kind() == ShellKind::Chromeos {
                                     for path in self.config.bookmarks.clone() {
+                                        ui.set_opacity(self.place_opacity(&path));
                                         let label =
                                             path.file_name().unwrap_or_default().to_string_lossy();
                                         if chromeos::sidebar_link(
@@ -10218,6 +10322,7 @@ impl Explorer {
                                             self.navigate(path);
                                         }
                                     }
+                                    ui.set_opacity(1.0);
                                     if self.current().remote_uri.is_none()
                                         && ui
                                             .small_button(
@@ -10239,6 +10344,7 @@ impl Explorer {
                                 }
                                 if theme.shell_kind() == ShellKind::Classic {
                                     for path in self.config.bookmarks.clone() {
+                                        ui.set_opacity(self.place_opacity(&path));
                                         let label =
                                             path.file_name().unwrap_or_default().to_string_lossy();
                                         let response = classic98::tree_link(
@@ -10251,6 +10357,7 @@ impl Explorer {
                                             self.navigate(path);
                                         }
                                     }
+                                    ui.set_opacity(1.0);
                                     if self.current().remote_uri.is_none()
                                         && ui.small_button("Add to Favorites").clicked()
                                     {
@@ -10261,6 +10368,7 @@ impl Explorer {
                                 if theme.shell_kind() == ShellKind::Finder {
                                     let home = config::home();
                                     for path in self.config.bookmarks.clone() {
+                                        ui.set_opacity(self.place_opacity(&path));
                                         if path == home {
                                             continue;
                                         }
@@ -10279,6 +10387,7 @@ impl Explorer {
                                             self.navigate(path);
                                         }
                                     }
+                                    ui.set_opacity(1.0);
                                     if self.current().remote_uri.is_none()
                                         && ui
                                             .small_button(
@@ -10300,6 +10409,7 @@ impl Explorer {
                                 }
                                 if theme.shell_kind() == ShellKind::Aqua {
                                     for path in self.config.bookmarks.clone() {
+                                        ui.set_opacity(self.place_opacity(&path));
                                         let label = path
                                             .file_name()
                                             .unwrap_or_default()
@@ -10315,6 +10425,7 @@ impl Explorer {
                                             self.navigate(path);
                                         }
                                     }
+                                    ui.set_opacity(1.0);
                                     let pinned =
                                         self.config.bookmarks.contains(&self.current().path);
                                     if ui
@@ -10331,6 +10442,7 @@ impl Explorer {
                                 }
                                 if theme.shell_kind() == ShellKind::Ribbon {
                                     for path in self.config.bookmarks.clone() {
+                                        ui.set_opacity(self.place_opacity(&path));
                                         let label = path
                                             .file_name()
                                             .unwrap_or_default()
@@ -10346,6 +10458,7 @@ impl Explorer {
                                             self.navigate(path);
                                         }
                                     }
+                                    ui.set_opacity(1.0);
                                     if ui.small_button("Pin current folder").clicked() {
                                         self.toggle_bookmark();
                                     }
@@ -10378,16 +10491,19 @@ impl Explorer {
                                         self.toggle_bookmark();
                                     }
                                     for path in self.config.bookmarks.clone() {
+                                        ui.set_opacity(self.place_opacity(&path));
                                         let label =
                                             path.file_name().unwrap_or_default().to_string_lossy();
                                         if luna_link(ui, &label, true, Icon::Folder) {
                                             self.navigate(path);
                                         }
                                     }
+                                    ui.set_opacity(1.0);
                                     return;
                                 }
                                 if theme.shell_kind() == ShellKind::Aero {
                                     for path in self.config.bookmarks.clone() {
+                                        ui.set_opacity(self.place_opacity(&path));
                                         let label = path
                                             .file_name()
                                             .unwrap_or_default()
@@ -10402,12 +10518,14 @@ impl Explorer {
                                             self.navigate(path);
                                         }
                                     }
+                                    ui.set_opacity(1.0);
                                     if ui.small_button("Add current folder").clicked() {
                                         self.toggle_bookmark();
                                     }
                                     return;
                                 }
                                 for path in self.config.bookmarks.clone() {
+                                    ui.set_opacity(self.place_opacity(&path));
                                     let label =
                                         path.file_name().unwrap_or_default().to_string_lossy();
                                     if ui
@@ -10421,6 +10539,7 @@ impl Explorer {
                                         self.navigate(path);
                                     }
                                 }
+                                ui.set_opacity(1.0);
                                 if ui.small_button("+  Bookmark current folder").clicked() {
                                     self.toggle_bookmark();
                                 }
@@ -10670,6 +10789,7 @@ impl Explorer {
                                 }
                                 for volume in self.volumes.clone() {
                                     let path = volume.path;
+                                    ui.set_opacity(self.place_opacity(&path));
                                     // Root remains in Places; avoid a duplicate device row.
                                     if path == Path::new("/") {
                                         continue;
@@ -10850,6 +10970,7 @@ impl Explorer {
                                         self.navigate(path);
                                     }
                                 }
+                                ui.set_opacity(1.0);
                             }
                         };
                         shell_components::sidebar_section(
@@ -15226,29 +15347,8 @@ impl eframe::App for Explorer {
                 .filter(|tab| tab.remote_uri.is_none())
                 .map(|tab| (tab.id, tab.path.clone()))
                 .collect();
-            let sender = self.refresh_sender.clone();
             self.refresh_in_flight = true;
-            thread::spawn(move || {
-                let folders = folders
-                    .into_iter()
-                    .map(|(id, path)| {
-                        let modified = std::fs::metadata(&path)
-                            .and_then(|meta| meta.modified())
-                            .ok();
-                        (id, path, modified)
-                    })
-                    .collect();
-                let volumes = filesystem::mounted_volumes();
-                let volume_usage = compute_volume_usage(&volumes);
-                let _ = sender.send(RefreshResult {
-                    folders,
-                    volumes,
-                    volume_usage,
-                    device_volumes: crate::udisks2::volumes(),
-                    places: config::sidebar_places(),
-                    templates: config::list_templates(),
-                });
-            });
+            self.start_inventory(folders, &context);
             self.last_refresh_check = Instant::now();
         }
         // Live Linux inotify auto-refresh for the active local directory.

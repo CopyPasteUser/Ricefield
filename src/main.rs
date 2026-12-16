@@ -23,6 +23,7 @@ mod keyring;
 mod launch;
 mod location;
 mod metadata;
+mod network_mounts;
 mod open_with;
 mod operation_queue;
 mod picker;

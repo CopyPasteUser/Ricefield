@@ -3070,8 +3070,8 @@ fn is_desktop_mount_path(mount: &[u8]) -> bool {
 /// Mount points useful to a desktop user, without presenting /proc and other pseudo-filesystems.
 /// Enumeration is performed by the refresh worker, never by the render thread.
 pub fn mounted_volumes() -> Vec<MountedVolume> {
-    let mut paths = std::collections::BTreeSet::new();
-    paths.insert((PathBuf::from("/"), false));
+    let mut paths = std::collections::BTreeMap::new();
+    paths.insert(PathBuf::from("/"), false);
     #[cfg(target_os = "linux")]
     if let Ok(contents) = fs::read("/proc/self/mountinfo") {
         for line in contents.split(|byte| *byte == b'\n') {
@@ -3089,8 +3089,11 @@ pub fn mounted_volumes() -> Vec<MountedVolume> {
             let desktop_path = is_desktop_mount_path(mount);
             let remote = matches!(
                 fs_type,
-                "nfs" | "nfs4" | "cifs" | "fuse.sshfs" | "fuse.rclone" | "fuse.gvfsd-fuse"
+                "nfs" | "nfs4" | "cifs" | "smb3" | "fuse.sshfs" | "fuse.rclone" | "fuse.gvfsd-fuse"
             );
+            // A waiting automount is only worth a row for what it will mount;
+            // asking it for its size would start that mount and may block.
+            let remote = remote || fs_type == "autofs" && desktop_path;
             if (desktop_path || remote) && !mount.is_empty() {
                 let Some(path) = decode_mountinfo_path(mount) else {
                     continue;
@@ -3103,11 +3106,11 @@ pub fn mounted_volumes() -> Vec<MountedVolume> {
                 {
                     for entry in entries.flatten() {
                         if entry.path().is_dir() {
-                            paths.insert((entry.path(), true));
+                            paths.insert(entry.path(), true);
                         }
                     }
                 }
-                paths.insert((path, remote));
+                *paths.entry(path).or_insert(remote) |= remote;
             }
         }
     }
