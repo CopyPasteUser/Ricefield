@@ -1623,6 +1623,27 @@ impl eframe::App for Picker {
     }
 }
 
+/// XP draws its Explorer task pane blue, but its Open and Save dialogs use the
+/// beige control face with a white list. Other looks keep their own palette.
+fn dialog_look(mut theme: Theme) -> Theme {
+    if theme.id == "xp-luna" {
+        let palette = &mut theme.palette;
+        for (slot, value) in [
+            (&mut palette.background, "#FFFFFF"),
+            (&mut palette.chrome, "#ECE9D8"),
+            (&mut palette.panel, "#ECE9D8"),
+            (&mut palette.sidebar, "#ECE9D8"),
+            (&mut palette.text, "#000000"),
+            (&mut palette.muted, "#5F5F5F"),
+            (&mut palette.border, "#7F9DB9"),
+            (&mut palette.selection, "#316AC5"),
+        ] {
+            *slot = value.to_owned();
+        }
+    }
+    theme
+}
+
 pub fn run() -> eframe::Result {
     let mut input = String::new();
     // Bounded protocol. No filesystem paths or UI state persist across calls.
@@ -1648,7 +1669,7 @@ pub fn run() -> eframe::Result {
     let user_config = config::Config::load();
     // Same look as a new RiceField window: the RiceBowl session profile when
     // RiceField follows the rice, else the saved look.
-    let theme = crate::app::Startup::picker_theme();
+    let theme = dialog_look(crate::app::Startup::picker_theme());
     let bookmarks = user_config.bookmarks;
     let window_title = if request.title.is_empty() {
         "RiceField • Choose File".to_owned()
@@ -1675,6 +1696,16 @@ pub fn run() -> eframe::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn xp_dialogs_use_the_control_face_and_others_keep_their_look() {
+        let xp = dialog_look(Theme::builtin("xp-luna").unwrap());
+        assert_eq!(xp.palette.panel, "#ECE9D8");
+        assert_eq!(xp.palette.background, "#FFFFFF");
+        let ten = Theme::builtin("win10").unwrap();
+        let kept = dialog_look(ten.clone());
+        assert_eq!(kept.palette.panel, ten.palette.panel);
+    }
 
     #[test]
     fn names_and_uris_are_safe() {

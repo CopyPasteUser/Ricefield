@@ -106,3 +106,13 @@ minimise, zoom and close buttons are plain original circles at the right end
 of the toolbar, with close in the outer corner.
 
 Theme-specific UI uses original RiceField vector shapes and styling; no Microsoft assets or branding are copied. OS-level window decorations are left to the window manager / RiceBowl.
+
+## Open and Save dialog (17 December 2026)
+
+The `--file-picker` window as the XDG FileChooser backend starts it, with the
+RiceBowl session profile of each rice (`RICEBOWL_RICEFIELD_THEME_FILE`), in a private
+headless labwc with a demo home. Cropped to the window.
+
+| Windows 10 | XP Luna | macOS |
+| :---: | :---: | :---: |
+| ![Picker, Windows 10](picker-win10.png) | ![Picker, XP Luna](picker-xp-luna.png) | ![Picker, macOS](picker-macos.png) |
