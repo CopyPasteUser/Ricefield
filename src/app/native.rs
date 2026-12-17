@@ -1819,7 +1819,34 @@ impl Explorer {
                     };
                     let response = hot(ui, rect, ("tab", self.tabs[index].id), &title, true);
                     let active = index == self.active;
-                    if active {
+                    // A tab is a drop target for files dragged from another tab,
+                    // like a folder: the drop goes into that tab's folder.
+                    let droppable = self.tabs[index].remote_uri.is_none()
+                        && !is_computer(&self.tabs[index].path);
+                    if droppable {
+                        self.drop_areas.push(DropArea {
+                            tab_id: self.tabs[index].id,
+                            destination: self.tabs[index].path.clone(),
+                            rect,
+                            folder: false,
+                        });
+                    }
+                    let drop_hover = droppable
+                        && self
+                            .drag_files
+                            .as_ref()
+                            .is_some_and(|drag| drag.source_tab != self.tabs[index].id)
+                        && ui.rect_contains_pointer(rect);
+                    if drop_hover {
+                        ui.painter()
+                            .rect_filled(rect, 0.0, look.accent.gamma_multiply(0.25));
+                        ui.painter().rect_stroke(
+                            rect.shrink(1.0),
+                            0.0,
+                            Stroke::new(1.0, look.accent),
+                            egui::StrokeKind::Inside,
+                        );
+                    } else if active {
                         ui.painter().rect_filled(rect, 0.0, look.content);
                     } else if response.hovered() {
                         ui.painter()
