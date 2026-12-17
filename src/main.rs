@@ -43,6 +43,7 @@ mod theme_editor;
 mod theme_events;
 mod thumbnail;
 mod transfer_history;
+mod trash_index;
 mod trash_view;
 mod udisks2;
 mod volume;

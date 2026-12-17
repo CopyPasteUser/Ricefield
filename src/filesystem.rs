@@ -1985,7 +1985,7 @@ pub fn perform_with_report(
             .ok()
             .and_then(|snapshot| (snapshot.is_file() && snapshot.nlink() == 1).then_some(snapshot))
             .and_then(|snapshot| {
-                trash::os_limited::list().ok().map(|items| {
+                crate::trash_index::list().ok().map(|items| {
                     (
                         snapshot,
                         items
@@ -2143,23 +2143,24 @@ pub fn perform_with_report(
             }),
             #[cfg(target_os = "linux")]
             Action::Trash { .. } => before_trash.and_then(|(before, old_ids)| {
-                let mut matches = trash::os_limited::list()
-                    .ok()?
-                    .into_iter()
-                    .filter_map(|entry| {
-                        if old_ids.contains(&entry.id) || entry.original_path() != item.source {
-                            return None;
-                        }
-                        let path = trash_data_path(&entry)?;
-                        let after = fs::symlink_metadata(&path).ok()?;
-                        let info = fs::symlink_metadata(Path::new(&entry.id)).ok()?;
-                        (after.is_file()
-                            && after.nlink() == 1
-                            && info.is_file()
-                            && info.nlink() == 1
-                            && same_inode_and_kind(&before, &after))
-                        .then_some((entry, path, after, info))
-                    });
+                let mut matches =
+                    crate::trash_index::list()
+                        .ok()?
+                        .into_iter()
+                        .filter_map(|entry| {
+                            if old_ids.contains(&entry.id) || entry.original_path() != item.source {
+                                return None;
+                            }
+                            let path = trash_data_path(&entry)?;
+                            let after = fs::symlink_metadata(&path).ok()?;
+                            let info = fs::symlink_metadata(Path::new(&entry.id)).ok()?;
+                            (after.is_file()
+                                && after.nlink() == 1
+                                && info.is_file()
+                                && info.nlink() == 1
+                                && same_inode_and_kind(&before, &after))
+                            .then_some((entry, path, after, info))
+                        });
                 let (entry, path, snapshot, info_snapshot) = matches.next()?;
                 matches.next().is_none().then(|| {
                     Box::new(TransferUndo::Trash {
@@ -2545,7 +2546,7 @@ fn perform_with_progress_and_items(
                     "Original name is occupied; refusing to replace it",
                 ));
             }
-            let fresh = trash::os_limited::list()
+            let fresh = crate::trash_index::list()
                 .map_err(io::Error::other)?
                 .into_iter()
                 .find(|entry| entry.id == item.id && entry.original_path() == original)
@@ -7902,7 +7903,7 @@ mod tests {
         assert_eq!(fs::read(original).unwrap(), b"user data");
 
         // Purge only this disposable fixture, never any other Trash entry.
-        let ours = trash::os_limited::list()
+        let ours = crate::trash_index::list()
             .unwrap()
             .into_iter()
             .filter(|item| item.original_path() == second_target)

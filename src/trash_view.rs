@@ -21,8 +21,8 @@ pub struct TrashEntry {
 }
 
 pub fn list_trash() -> Result<Vec<TrashEntry>, String> {
-    let mut items =
-        trash::os_limited::list().map_err(|error| format!("Cannot read desktop Trash: {error}"))?;
+    let mut items = crate::trash_index::list()
+        .map_err(|error| format!("Cannot read desktop Trash: {error}"))?;
     items.sort_by_key(|item| std::cmp::Reverse(item.time_deleted));
     Ok(items
         .into_iter()
@@ -42,8 +42,8 @@ pub fn list_trash() -> Result<Vec<TrashEntry>, String> {
 /// Safely restore a trashed item to its original path without overwriting an
 /// existing destination. Creates missing parent directories if needed.
 pub fn restore_entry(id: &OsString) -> Result<PathBuf, String> {
-    let items =
-        trash::os_limited::list().map_err(|error| format!("Cannot read desktop Trash: {error}"))?;
+    let items = crate::trash_index::list()
+        .map_err(|error| format!("Cannot read desktop Trash: {error}"))?;
     let item = items
         .into_iter()
         .find(|entry| &entry.id == id)
@@ -91,8 +91,8 @@ pub fn purge_entries(ids: &[OsString]) -> Result<usize, String> {
     if ids.is_empty() {
         return Ok(0);
     }
-    let items =
-        trash::os_limited::list().map_err(|error| format!("Cannot read desktop Trash: {error}"))?;
+    let items = crate::trash_index::list()
+        .map_err(|error| format!("Cannot read desktop Trash: {error}"))?;
     let selected: Vec<_> = items
         .into_iter()
         .filter(|item| ids.iter().any(|id| id == &item.id))
@@ -107,8 +107,8 @@ pub fn purge_entries(ids: &[OsString]) -> Result<usize, String> {
 }
 
 pub fn empty_trash() -> Result<usize, String> {
-    let items =
-        trash::os_limited::list().map_err(|error| format!("Cannot read desktop Trash: {error}"))?;
+    let items = crate::trash_index::list()
+        .map_err(|error| format!("Cannot read desktop Trash: {error}"))?;
     let count = items.len();
     if count == 0 {
         return Ok(0);

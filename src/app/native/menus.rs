@@ -293,11 +293,7 @@ impl Explorer {
             }
         }
         if archive {
-            let label = match look.skin {
-                Skin::Mac => i18n::tr("Extract Here"),
-                _ => i18n::tr("Extract All"),
-            };
-            if menu_item(ui, look, None, label, "", true) {
+            if menu_item(ui, look, None, i18n::tr("Extract Here"), "", true) {
                 self.extract_archive_here(entry.path.clone());
             }
         }
@@ -320,8 +316,18 @@ impl Explorer {
         if menu_item(ui, look, None, i18n::tr("Create shortcut"), "", true) {
             self.link_selected(self.current().path.clone());
         }
-        if menu_item(ui, look, None, i18n::tr("Delete"), "", true) {
+        if menu_item(ui, look, None, i18n::tr("Delete"), "Del", true) {
             self.ask_trash();
+        }
+        if menu_item(
+            ui,
+            look,
+            None,
+            i18n::tr("Delete permanently…"),
+            "Shift+Del",
+            true,
+        ) {
+            self.ask_delete();
         }
         if menu_item(ui, look, None, i18n::tr("Rename"), "", true) {
             self.rename_selected();
@@ -336,6 +342,9 @@ impl Explorer {
     fn mac_entry_menu(&mut self, ui: &mut Ui, look: &Look, entry: &Entry, single: bool) {
         if menu_item(ui, look, None, i18n::tr("Move to Trash"), "", true) {
             self.ask_trash();
+        }
+        if menu_item(ui, look, None, i18n::tr("Delete permanently…"), "", true) {
+            self.ask_delete();
         }
         menu_line(ui, look);
         if menu_item(ui, look, None, i18n::tr("Get Info"), "", true) {

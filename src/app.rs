@@ -1126,7 +1126,29 @@ fn needs_drop_targets(internal_drag: bool, external_hover: bool, external_drop: 
     internal_drag || external_hover || external_drop
 }
 
-// A drop is a copy unless Shift is held. Never turn a drag onto the source
+// Like Explorer and Finder: a drop moves within one file system and copies
+// onto another one. Shift forces a move, Ctrl forces a copy.
+fn drop_moves(paths: &[PathBuf], destination: &Path, shift: bool, ctrl: bool) -> bool {
+    if shift || ctrl {
+        return shift;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let Ok(target) = fs::metadata(destination) else {
+            return false;
+        };
+        paths
+            .iter()
+            .all(|path| fs::symlink_metadata(path).is_ok_and(|source| source.dev() == target.dev()))
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
+
+// The action for a drop; `move_requested` comes from `drop_moves`. Never turn a drag onto the source
 // directory into a duplicate, and never copy a folder into its own subtree.
 fn drop_action(
     paths: &[PathBuf],
@@ -3074,11 +3096,11 @@ impl Explorer {
         let Some(position) = pos else {
             return;
         };
-        let shift = context.input(|input| input.modifiers.shift);
-        self.drop_files_at(source, position, shift);
+        let modifiers = context.input(|input| input.modifiers);
+        self.drop_files_at(source, position, modifiers);
     }
 
-    fn drop_files_at(&mut self, source: DragFiles, position: Pos2, shift: bool) {
+    fn drop_files_at(&mut self, source: DragFiles, position: Pos2, modifiers: Modifiers) {
         let target = self.drop_destination(position);
         let Some((tab_id, destination, folder)) = target else {
             return;
@@ -3086,7 +3108,8 @@ impl Explorer {
         if source.source_tab == tab_id && !folder {
             return;
         }
-        let action = match drop_action(&source.paths, &destination, shift) {
+        let moves = drop_moves(&source.paths, &destination, modifiers.shift, modifiers.ctrl);
+        let action = match drop_action(&source.paths, &destination, moves) {
             Ok(Some(action)) => action,
             Ok(None) => return,
             Err(error) => {
@@ -3122,7 +3145,7 @@ impl Explorer {
         let Some(position) = context.input(|input| input.pointer.latest_pos()) else {
             return;
         };
-        let moving = internal.is_some() && context.input(|input| input.modifiers.shift);
+        let modifiers = context.input(|input| input.modifiers);
         let painter = context.layer_painter(egui::LayerId::new(
             egui::Order::Foreground,
             egui::Id::unique("file_drag_feedback"),
@@ -3166,13 +3189,19 @@ impl Explorer {
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| area.destination.display().to_string());
             if let Some(source) = internal {
+                let moving = drop_moves(
+                    &source.paths,
+                    &area.destination,
+                    modifiers.shift,
+                    modifiers.ctrl,
+                );
                 match drop_action(&source.paths, &area.destination, moving) {
                     Ok(Some(_)) => {
                         if moving {
                             (
                                 "→",
                                 format!("Move to {dest_name}"),
-                                None,
+                                Some("Ctrl = Copy"),
                                 Color32::from_rgb(202, 114, 24),
                                 DropState::ValidMove,
                             )
@@ -4798,8 +4827,8 @@ impl Explorer {
                             .unwrap_or(1.0);
                         let factor = native / context.pixels_per_point();
                         let position = Pos2::new(x as f32 * factor, y as f32 * factor);
-                        let shift = context.input(|input| input.modifiers.shift);
-                        self.drop_files_at(source, position, shift);
+                        let modifiers = context.input(|input| input.modifiers);
+                        self.drop_files_at(source, position, modifiers);
                     }
                 }
                 Err(mpsc::TryRecvError::Empty) => {}
@@ -15705,7 +15734,7 @@ mod tests {
         Action, CLIPBOARD_WAIT, Clipboard, Dialog, Explorer, FileCellLayout, ItemCounts,
         MarqueeSelection, NameMode, PasteMode, PendingPaste, PropertyResult, PropertySnapshot, Tab,
         TabSnapshot, ViewResult, accept_property_result, active_after_swap, choose_paste_clipboard,
-        commit_local_view, drop_action, elapsed_label, marquee_from_list_whitespace,
+        commit_local_view, drop_action, drop_moves, elapsed_label, marquee_from_list_whitespace,
         needs_drop_targets, next_search_repaint_delay, profile_poll_interval, project_local_view,
         properties_dialog_limits, read_property_snapshot, recovery_notice_digest,
         recovery_notice_visible, refresh_interval, remaining_cut_paths, resolve_split_tabs,
@@ -15916,6 +15945,20 @@ mod tests {
         assert!(retry_unstarted_items(&action, &completed).is_none());
         assert!(retry_unstarted_items(&action, &items[..2]).is_none());
         assert!(retry_unstarted_items(&Action::Delete { paths: sources }, &items).is_none());
+    }
+
+    #[test]
+    fn drag_drop_moves_within_one_file_system_and_obeys_modifiers() {
+        let root = std::env::temp_dir().join(format!("rf-drop-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("target")).unwrap();
+        fs::write(root.join("a.txt"), b"a").unwrap();
+        let files = vec![root.join("a.txt")];
+        assert!(drop_moves(&files, &root.join("target"), false, false));
+        assert!(!drop_moves(&files, &root.join("target"), false, true));
+        assert!(drop_moves(&files, &root.join("target"), true, false));
+        assert!(!drop_moves(&files, Path::new("/proc"), false, false));
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

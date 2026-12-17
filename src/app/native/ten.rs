@@ -1206,26 +1206,33 @@ impl Explorer {
                             pinned.push((self.folder_title(look, path), path.clone()));
                         }
                     }
-                    for (label, path) in pinned {
-                        let selected = here.as_ref() == Some(&path);
-                        taken |= selected;
-                        let picture = self.path_picture(look, &path);
-                        let opacity = self.place_opacity(&path);
-                        let response =
-                            self.ten_row(ui, look, 1.0, &picture, &label, None, selected, opacity);
-                        if response.rect.width() > 130.0 {
-                            shell_art::paint(
-                                ui.painter(),
-                                "glyph/pin",
-                                Rect::from_center_size(
-                                    pos2(response.rect.right() - 14.0, response.rect.center().y),
-                                    vec2(10.0, 10.0),
-                                ),
-                                look.muted,
-                            );
+                    // Own id scope: the same folders appear again under This PC,
+                    // and equal ids made these rows unclickable and lit together.
+                    ui.push_id("quick-access", |ui| {
+                        for (label, path) in pinned {
+                            let selected = here.as_ref() == Some(&path);
+                            taken |= selected;
+                            let picture = self.path_picture(look, &path);
+                            let opacity = self.place_opacity(&path);
+                            let response = self
+                                .ten_row(ui, look, 1.0, &picture, &label, None, selected, opacity);
+                            if response.rect.width() > 130.0 {
+                                shell_art::paint(
+                                    ui.painter(),
+                                    "glyph/pin",
+                                    Rect::from_center_size(
+                                        pos2(
+                                            response.rect.right() - 14.0,
+                                            response.rect.center().y,
+                                        ),
+                                        vec2(10.0, 10.0),
+                                    ),
+                                    look.muted,
+                                );
+                            }
+                            self.native_place(ui, look, &response, &path);
                         }
-                        self.native_place(ui, look, &response, &path);
-                    }
+                    });
                 }
                 ui.add_space(8.0);
                 let pc = "pc";
