@@ -1972,6 +1972,37 @@ fn archive_stem(path: &Path) -> String {
 
 /// Keep the full Properties dialog inside the usable viewport. Reserve space
 /// for the title bar and a permanent Close button outside the scrolling body.
+/// Window title of the Properties dialog in the look of each rice.
+fn properties_title(skin: Option<native::Skin>, path: &Path) -> String {
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string());
+    match skin {
+        Some(native::Skin::Ten | native::Skin::Luna) => {
+            format!("{name} {}", i18n::tr("Properties"))
+        }
+        Some(native::Skin::Mac) => format!("{name} {}", i18n::tr("Info")),
+        None => i18n::tr("Properties").to_owned(),
+    }
+}
+
+/// Which Win10/XP Properties tab a fact belongs on: 0 General, 1 Security, 2 Details.
+fn properties_line_tab(name: &str) -> u8 {
+    match name {
+        "Permissions" | "Owner UID" | "Group GID" | "POSIX ACL" | "Owner" | "Group" => 1,
+        "Extended attributes" | "Symlink target" | "Inode" | "Links" | "Device" => 2,
+        _ => 0,
+    }
+}
+
+/// A Get Info section row: ▼ open, ▶ collapsed; returns true when toggled.
+fn properties_disclosure(ui: &mut egui::Ui, label: &str, open: bool) -> bool {
+    let arrow = if open { "▼" } else { "▶" };
+    ui.add(egui::Button::new(egui::RichText::new(format!("{arrow} {label}")).strong()).frame(false))
+        .clicked()
+}
+
 fn properties_dialog_limits(viewport: Vec2) -> (f32, f32, f32) {
     let max_width = (viewport.x - 20.0).max(180.0);
     let max_height = (viewport.y - 24.0).max(160.0);
@@ -2162,6 +2193,8 @@ pub struct Explorer {
     analysis_worker_running: bool,
     analysis_cancel: Arc<AtomicBool>,
     property_generation: u64,
+    /// Properties: Win10/XP tab index, or the collapsed Meridian sections.
+    properties_tab: u8,
     property_worker_running: bool,
     property_pending: Option<(u64, PathBuf)>,
     op_sender: Sender<OperationEvent>,
@@ -2458,6 +2491,7 @@ impl Explorer {
             analysis_worker_running: false,
             analysis_cancel: Arc::new(AtomicBool::new(false)),
             property_generation: 0,
+            properties_tab: 0,
             property_worker_running: false,
             property_pending: None,
             op_sender,
@@ -8017,6 +8051,7 @@ impl Explorer {
     fn open_properties(&mut self, path: PathBuf) {
         self.analysis_cancel.store(true, Ordering::Relaxed);
         self.property_generation = self.property_generation.wrapping_add(1);
+        self.properties_tab = 0;
         let generation = self.property_generation;
         self.dialog = Some(Dialog::Properties {
             path: path.clone(),
@@ -13850,6 +13885,30 @@ impl Explorer {
         }
         let mut action = None;
         let mut dismiss = false;
+        let properties_skin = self.native_skin();
+        let properties_tab = self.properties_tab;
+        let mut new_properties_tab: Option<u8> = None;
+        let mac_properties = properties_skin == Some(native::Skin::Mac);
+        let tabbed_properties = properties_skin.is_some() && !mac_properties;
+        let (show_general, show_security, show_details) = match properties_skin {
+            Some(native::Skin::Ten | native::Skin::Luna) => (
+                properties_tab == 0,
+                properties_tab == 1,
+                properties_tab == 2,
+            ),
+            Some(native::Skin::Mac) => (
+                properties_tab & 1 == 0,
+                properties_tab & 2 == 0,
+                properties_tab & 4 == 0,
+            ),
+            None => (true, true, true),
+        };
+        // Meridian lists extended attributes with Sharing & Permissions.
+        let show_xattr = if mac_properties {
+            show_security
+        } else {
+            show_details
+        };
         let mut refresh_paste_preview = None;
         let mut requested_analysis = None;
         let mut open_with_launch = None;
@@ -15045,7 +15104,8 @@ impl Explorer {
                 } => {
                     let (max_width, max_height, body_height) =
                         properties_dialog_limits(context.content_rect().size());
-                    egui::Window::new(i18n::tr("Properties"))
+                    egui::Window::new(properties_title(properties_skin, path))
+                        .id(egui::Id::unique("ricefield_properties"))
                         .collapsible(false)
                         .resizable(true)
                         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
@@ -15056,7 +15116,66 @@ impl Explorer {
                             egui::ScrollArea::vertical()
                                 .max_height(body_height)
                                 .show(ui, |ui| {
+                                    if properties_skin.is_some() {
+                                        let name = path
+                                            .file_name()
+                                            .map(|name| name.to_string_lossy().into_owned())
+                                            .unwrap_or_else(|| path.display().to_string());
+                                        ui.label(egui::RichText::new(name).size(15.0).strong());
+                                        ui.add_space(4.0);
+                                    }
+                                    if !mac_properties && properties_skin.is_some() {
+                                        ui.horizontal(|ui| {
+                                            for (index, label) in ["General", "Security", "Details"].into_iter().enumerate() {
+                                                if ui
+                                                    .selectable_label(properties_tab == index as u8, i18n::tr(label))
+                                                    .clicked()
+                                                {
+                                                    new_properties_tab = Some(index as u8);
+                                                }
+                                            }
+                                        });
+                                        ui.separator();
+                                    }
+                                    if mac_properties && properties_disclosure(ui, i18n::tr("General"), show_general) {
+                                        new_properties_tab = Some(properties_tab ^ 1);
+                                    }
+                                    if show_general || tabbed_properties {
                                     match details {
+                                        Some(Ok(snapshot)) if properties_skin.is_some() => {
+                                            // Win10/XP split the facts over their tabs
+                                            // and align the labels in one column.
+                                            egui::Grid::new("properties_lines")
+                                                .num_columns(2)
+                                                .spacing([18.0, 8.0])
+                                                .show(ui, |ui| {
+                                                    for (name, value) in &snapshot.lines {
+                                                        let shown = if mac_properties {
+                                                            // Get Info lists owner and rights
+                                                            // under Sharing & Permissions.
+                                                            if properties_line_tab(name) == 1 {
+                                                                false
+                                                            } else {
+                                                                show_general
+                                                            }
+                                                        } else if tabbed_properties {
+                                                            match properties_line_tab(name) {
+                                                                0 => show_general,
+                                                                1 => show_security,
+                                                                _ => show_details,
+                                                            }
+                                                        } else {
+                                                            show_general
+                                                        };
+                                                        if shown {
+                                                            ui.label(format!("{name}:"));
+                                                            ui.label(value);
+                                                            ui.end_row();
+                                                        }
+                                                    }
+                                                });
+                                            ui.add_space(6.0);
+                                        }
                                         Some(Ok(snapshot)) => {
                                             for (name, value) in &snapshot.lines {
                                                 ui.horizontal_wrapped(|ui| {
@@ -15078,9 +15197,14 @@ impl Explorer {
                                             });
                                         }
                                     }
+                                    }
+                                    if mac_properties && properties_disclosure(ui, i18n::tr("More Info"), show_details) {
+                                        new_properties_tab = Some(properties_tab ^ 4);
+                                    }
                                     #[cfg(unix)]
                                     if let Some(Ok(snapshot)) = details.as_ref()
                                         && !snapshot.is_symlink
+                                        && if tabbed_properties { show_general } else { show_details }
                                     {
                                         ui.separator();
                                         let name = if snapshot.is_dir {
@@ -15157,7 +15281,27 @@ impl Explorer {
                                         }
                                     }
                                     #[cfg(unix)]
-                                    if let Some(Ok(snapshot)) = details.as_ref() {
+                                    if mac_properties && properties_disclosure(ui, i18n::tr("Sharing & Permissions"), show_security) {
+                                        new_properties_tab = Some(properties_tab ^ 2);
+                                    }
+                                    if let Some(Ok(snapshot)) = details.as_ref()
+                                        && (show_security || show_xattr)
+                                    {
+                                        if show_security {
+                                        if mac_properties {
+                                            egui::Grid::new("properties_sharing")
+                                                .num_columns(2)
+                                                .spacing([18.0, 8.0])
+                                                .show(ui, |ui| {
+                                                    for (name, value) in &snapshot.lines {
+                                                        if properties_line_tab(name) == 1 {
+                                                            ui.label(format!("{name}:"));
+                                                            ui.label(value);
+                                                            ui.end_row();
+                                                        }
+                                                    }
+                                                });
+                                        }
                                         ui.separator();
                                         if snapshot.is_symlink {
                                             ui.label("Symlink permissions cannot be changed here.");
@@ -15327,6 +15471,8 @@ impl Explorer {
                                         }
                                         ui.small("Creates an ACL only if none is found. Group rights are preserved. Avoid simultaneous ACL edits from other programs: Linux does not guarantee atomic no-replace for this attribute. Requires filesystem ACL support and ordinary Linux permissions.");
                                     });
+                                        }
+                                        if show_xattr {
                                         #[cfg(target_os = "linux")]
                                     ui.vertical(|ui| {
                                         ui.separator();
@@ -15354,16 +15500,26 @@ impl Explorer {
                                         }
                                         ui.small("Only user.* names and up to 4 KiB of UTF-8 text. A conflicting attribute is left untouched.");
                                     });
+                                        }
                                     }
                                 });
                             ui.separator();
-                            if ui.button(i18n::tr("Close")).clicked() {
+                            let label = if properties_skin.is_some() && !mac_properties { i18n::tr("OK") } else { i18n::tr("Close") };
+                            if ui
+                                .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    ui.add_sized([75.0, 23.0], egui::Button::new(label)).clicked()
+                                })
+                                .inner
+                            {
                                 dismiss = true;
                             }
                         },
                     );
                 }
             }
+        }
+        if let Some(tab) = new_properties_tab {
+            self.properties_tab = tab;
         }
         if dismiss {
             self.paste_preview_cancel.store(true, Ordering::Relaxed);
