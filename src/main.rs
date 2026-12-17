@@ -99,7 +99,7 @@ fn main() -> eframe::Result {
                 return Ok(());
             }
             Some("--list-themes") => {
-                for id in theme::BUILTIN_IDS {
+                for id in theme::RELEASED_IDS {
                     println!("{id}");
                 }
                 return Ok(());

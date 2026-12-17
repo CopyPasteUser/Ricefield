@@ -22,7 +22,10 @@ use crate::{
     shell_components::{self, ToolbarAction},
     shell_renderer::{self, DiffStatus, FileCellLayout, shorten},
     tags,
-    theme::{BUILTIN_IDS, ChromeComponent, ShellKind, SidebarPosition, SidebarSection, Theme},
+    theme::{
+        BUILTIN_IDS, ChromeComponent, RELEASED_IDS, ShellKind, SidebarPosition, SidebarSection,
+        Theme,
+    },
     theme_editor::{self, ThemeEditor},
     theme_events,
     thumbnail::ThumbnailManager,
@@ -12170,7 +12173,7 @@ impl Explorer {
                         egui::ComboBox::from_id_salt("theme_selector")
                             .selected_text(name)
                             .show_ui(ui, |ui| {
-                                for id in BUILTIN_IDS {
+                                for id in RELEASED_IDS {
                                     let profile = Theme::builtin(id).expect("bundled theme");
                                     if ui
                                         .selectable_label(self.theme.id == *id, profile.name)

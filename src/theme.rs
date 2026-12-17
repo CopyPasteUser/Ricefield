@@ -4,6 +4,11 @@ use std::{fs, io::Read, path::Path};
 
 const MAX_THEME_BYTES: u64 = 256 * 1024;
 
+/// The looks offered in pickers (released rices: Cobalt/Win10, XP Luna,
+/// Meridian/macOS). The others stay bundled for existing configs and the
+/// XFCE path but are hidden.
+pub const RELEASED_IDS: &[&str] = &["win10", "xp-luna", "macos"];
+
 pub const BUILTIN_IDS: &[&str] = &[
     "win7",
     "xp-luna",
@@ -787,6 +792,15 @@ mod tests {
         }
         assert_eq!(ricebowl_id("custom-generated-rice"), None);
         assert_eq!(ricebowl_id(""), None);
+    }
+
+    #[test]
+    fn only_released_looks_are_offered_and_all_are_bundled() {
+        assert_eq!(RELEASED_IDS, &["win10", "xp-luna", "macos"]);
+        for id in RELEASED_IDS {
+            assert!(BUILTIN_IDS.contains(id));
+            assert!(Theme::builtin(id).is_some());
+        }
     }
 
     #[test]
