@@ -1,10 +1,12 @@
-//! macOS Big Sur Finder: a sidebar over the full height with the window
-//! buttons, one toolbar with the title, and an inset list or icon view.
+//! macOS Big Sur Finder: a sidebar over the full height, one toolbar with the
+//! title and the window buttons at its right end, and an inset list or icon view.
 
 use super::*;
 
 const TOOLBAR: f32 = 52.0;
 const RADIUS: u8 = 10;
+/// Width of the minimise, zoom and close group.
+const LIGHTS_WIDTH: f32 = 60.0;
 
 impl Explorer {
     pub(super) fn mac_shell(&mut self, ui: &mut Ui, look: &Look) {
@@ -67,7 +69,7 @@ impl Explorer {
                     rect.bottom() - 0.5,
                     Stroke::new(1.0, look.line),
                 );
-                self.mac_toolbar(ui, look, sidebar);
+                self.mac_toolbar(ui, look);
             });
         self.native_tabs(ui, look);
         self.recovery_banner(ui);
@@ -116,14 +118,16 @@ impl Explorer {
         }
     }
 
-    /// Close, minimise and zoom; the signs appear when pointing at them.
-    fn mac_lights(&mut self, ui: &mut Ui, left: f32, middle: f32) {
+    /// Minimise, zoom and close at the right end of the toolbar, close in the
+    /// outer corner (owner decision 2026-12-17); the signs appear when
+    /// pointing at them. `right` is the right edge of the group.
+    fn mac_lights(&mut self, ui: &mut Ui, right: f32, middle: f32) {
         let active = focused(ui);
-        let area = Rect::from_min_size(pos2(left - 3.0, middle - 10.0), vec2(60.0, 20.0));
+        let left = right - LIGHTS_WIDTH + 3.0;
+        let area = Rect::from_min_size(pos2(left - 3.0, middle - 10.0), vec2(LIGHTS_WIDTH, 20.0));
         let over = ui.rect_contains_pointer(area);
         let painter = ui.painter().clone();
         for (index, (name, command, color, line)) in [
-            (i18n::tr("Close"), WindowCommand::Close, 0xff5f57, 0xe14942),
             (
                 i18n::tr("Minimize"),
                 WindowCommand::Minimize,
@@ -136,6 +140,7 @@ impl Explorer {
                 0x28c840,
                 0x1fac2f,
             ),
+            (i18n::tr("Close"), WindowCommand::Close, 0xff5f57, 0xe14942),
         ]
         .into_iter()
         .enumerate()
@@ -194,15 +199,12 @@ impl Explorer {
         }
     }
 
-    fn mac_toolbar(&mut self, ui: &mut Ui, look: &Look, sidebar: bool) {
+    fn mac_toolbar(&mut self, ui: &mut Ui, look: &Look) {
         let rect = ui.max_rect();
         self.title_area(ui, look, rect, "title");
         let middle = rect.center().y;
         let mut x = rect.left() + 12.0;
-        if !sidebar {
-            self.mac_lights(ui, rect.left() + 20.0, middle);
-            x += 78.0;
-        }
+        self.mac_lights(ui, rect.right() - 12.0, middle);
         let (back, forward) = (
             !self.current().back.is_empty(),
             !self.current().forward.is_empty(),
@@ -223,7 +225,7 @@ impl Explorer {
 
         // From the right: search, more, sort, view switcher.
         let open = self.native.search_open || !self.current().query.is_empty();
-        let mut right = rect.right() - 12.0;
+        let mut right = rect.right() - 12.0 - LIGHTS_WIDTH - 10.0;
         if open || self.focus_search {
             self.native.search_open = true;
             let width = (rect.width() * 0.34).clamp(120.0, 220.0);
@@ -480,7 +482,6 @@ impl Explorer {
         let rect = ui.max_rect();
         let top = Rect::from_min_size(rect.min, vec2(rect.width(), TOOLBAR));
         self.title_area(ui, look, top, "sidebar title");
-        self.mac_lights(ui, rect.left() + 20.0, top.center().y);
         ui.add_space(TOOLBAR);
         let here = match &self.current().remote_uri {
             Some(_) => None,

@@ -209,7 +209,7 @@ for theme in win98 xp-luna win7 win10 frutiger-aero chromeos macos custom-sideba
   # The Finder opens as icons; its icon/list toggles and More menu must be interactive, not painted
   # facsimiles. Capture both real states for the public screenshot gallery.
   if [[ "$theme" == macos ]]; then
-    xdotool mousemove --window "$window_id" 1050 26 click 1
+    xdotool mousemove --window "$window_id" 980 26 click 1
     sleep 0.45
     xdotool mousemove --window "$window_id" 1050 650
     import -window "$window_id" screenshots/macos-more.png
@@ -217,13 +217,13 @@ for theme in win98 xp-luna win7 win10 frutiger-aero chromeos macos custom-sideba
       'macOS Finder More menu' 600
     xdotool key Escape
     sleep 0.2
-    xdotool mousemove --window "$window_id" 935 26 click 1
+    xdotool mousemove --window "$window_id" 865 26 click 1
     sleep 0.5
     xdotool mousemove --window "$window_id" 1050 650
     import -window "$window_id" screenshots/macos-list.png
     require_visible_change screenshots/macos.png screenshots/macos-list.png \
       'macOS Finder list view switch' 2500
-    xdotool mousemove --window "$window_id" 902 26 click 1
+    xdotool mousemove --window "$window_id" 832 26 click 1
     sleep 0.35
   fi
   # ChromeOS Files must have working overflow actions and a genuinely

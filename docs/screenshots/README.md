@@ -101,7 +101,8 @@ The overflow menu, grid/list toggle and navigational controls are live.
 
 Original blue-folder/file vectors and Finder-like navigation, Favorites and
 Locations, with functional icon/list switches, Quick Look and More commands.
-There are no Apple icons or imitation traffic-light window controls: native
-decorations come from the desktop/window manager.
+There are no Apple icons. RiceField draws its own title bar here: the
+minimise, zoom and close buttons are plain original circles at the right end
+of the toolbar, with close in the outer corner.
 
 Theme-specific UI uses original RiceField vector shapes and styling; no Microsoft assets or branding are copied. OS-level window decorations are left to the window manager / RiceBowl.
