@@ -106,6 +106,12 @@ impl Startup {
         }
     }
 
+    /// The look a portal file picker opens in: the same choice as a new
+    /// window (command line aside), so it follows the running rice.
+    pub fn picker_theme() -> Theme {
+        Self::new(None, None).theme
+    }
+
     /// Native shells draw their own title bar.
     pub fn draws_frame(&self) -> bool {
         native::Skin::of(&self.theme).is_some()

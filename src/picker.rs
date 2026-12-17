@@ -1646,9 +1646,9 @@ pub fn run() -> eframe::Result {
         std::process::exit(2);
     }
     let user_config = config::Config::load();
-    let theme = Theme::builtin(&user_config.theme)
-        .or_else(|| Theme::builtin("win7"))
-        .expect("bundled win7 theme must exist");
+    // Same look as a new RiceField window: the RiceBowl session profile when
+    // RiceField follows the rice, else the saved look.
+    let theme = crate::app::Startup::picker_theme();
     let bookmarks = user_config.bookmarks;
     let window_title = if request.title.is_empty() {
         "RiceField • Choose File".to_owned()
