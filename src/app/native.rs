@@ -1892,7 +1892,13 @@ impl Explorer {
 
     /// The area right of the sidebar: drive overview, network folder or files.
     fn native_main(&mut self, ui: &mut Ui, look: &Look) {
-        if self.current().remote_uri.is_some() {
+        let network = self
+            .discovery_open
+            .then(|| network_page::style(self.theme.shell_kind()))
+            .flatten();
+        if let Some(page) = network {
+            self.network_page(ui, &page);
+        } else if self.current().remote_uri.is_some() {
             self.remote_panel(ui);
         } else if is_computer(&self.current().path) {
             self.computer_page(ui, look);

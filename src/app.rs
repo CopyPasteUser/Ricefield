@@ -4090,7 +4090,7 @@ impl Explorer {
         });
     }
 
-    fn network_page(&mut self, ui: &mut egui::Ui, page: &network_page::PageStyle) {
+    pub(super) fn network_page(&mut self, ui: &mut egui::Ui, page: &network_page::PageStyle) {
         let theme = self.theme.clone();
         let mut action = None;
         egui::CentralPanel::default()
