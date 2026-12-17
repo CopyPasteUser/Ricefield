@@ -24,6 +24,7 @@ mod launch;
 mod location;
 mod metadata;
 mod network_mounts;
+mod network_page;
 mod open_with;
 mod operation_queue;
 mod picker;

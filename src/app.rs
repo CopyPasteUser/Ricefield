@@ -15,7 +15,7 @@ use crate::{
     journal::{self, Inspection as JournalInspection, State as JournalState},
     keyring, launch,
     location::Location,
-    metadata, network_mounts, open_with,
+    metadata, network_mounts, network_page, open_with,
     operation_queue::OperationQueue,
     portal, preview, remote_download, remote_upload, remote_upload_journal, remote_upload_sftp,
     remote_upload_smb,
@@ -4090,8 +4090,56 @@ impl Explorer {
         });
     }
 
+    fn network_page(&mut self, ui: &mut egui::Ui, page: &network_page::PageStyle) {
+        let theme = self.theme.clone();
+        let mut action = None;
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(theme.palette.panel())
+                    .inner_margin(egui::Margin::same(14)),
+            )
+            .show(ui, |ui| {
+                let state = network_page::PageState {
+                    hosts: &self.discovery_hosts,
+                    busy: self.discovery_busy,
+                    error: self.discovery_error.as_deref(),
+                };
+                action = network_page::show(
+                    ui,
+                    page,
+                    &state,
+                    theme.palette.text(),
+                    theme.palette.accent(),
+                    theme.palette.selection(),
+                    theme.palette.border(),
+                    |source| i18n::tr(source).to_owned(),
+                );
+            });
+        match action {
+            Some(network_page::PageAction::Open(uri)) => self.navigate_remote(uri),
+            Some(network_page::PageAction::OpenInNewTab(uri)) => {
+                self.close_network_page();
+                self.new_remote_tab(uri);
+            }
+            Some(network_page::PageAction::SignIn(uri)) => {
+                self.close_network_page();
+                self.open_network_login(uri);
+            }
+            Some(network_page::PageAction::Rescan) => self.start_discovery(),
+            None => {}
+        }
+    }
+
+    fn close_network_page(&mut self) {
+        if self.discovery_open {
+            self.discovery_cancel.store(true, Ordering::Relaxed);
+            self.discovery_open = false;
+        }
+    }
+
     fn network_browser(&mut self, context: &egui::Context) {
-        if !self.discovery_open {
+        if !self.discovery_open || network_page::style(self.theme.shell_kind()).is_some() {
             return;
         }
         let mut open = true;
@@ -4643,6 +4691,7 @@ impl Explorer {
     }
 
     fn navigate(&mut self, path: PathBuf) {
+        self.close_network_page();
         if network_mounts::covers(&self.unreachable_mounts, &path) {
             // Listing it would block until the mount gives up. Ask again now;
             // the row turns normal as soon as the server answers.
@@ -4690,6 +4739,7 @@ impl Explorer {
     }
 
     fn navigate_remote(&mut self, uri: String) {
+        self.close_network_page();
         self.inline_rename = None;
         self.thumbnails.clear_pending();
         if self.current().remote_uri.as_deref() == Some(&uri) {
@@ -11435,6 +11485,12 @@ impl Explorer {
     }
 
     fn main_panel(&mut self, ui: &mut egui::Ui) {
+        if self.discovery_open {
+            if let Some(page) = network_page::style(self.theme.shell_kind()) {
+                self.network_page(ui, &page);
+                return;
+            }
+        }
         if self.current().remote_uri.is_some() {
             self.remote_panel(ui);
             return;

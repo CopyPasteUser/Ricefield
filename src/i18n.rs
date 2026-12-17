@@ -132,6 +132,7 @@ fn translate(language: Language, source: &'static str) -> &'static str {
         "Open Trash" => "Papierkorb öffnen",
         "Open Trash…" => "Papierkorb öffnen…",
         "Refresh" => "Aktualisieren",
+        "Local Network" => "Lokales Netzwerk",
         "Restore selected" => "Auswahl wiederherstellen",
         "Empty Trash…" => "Papierkorb leeren…",
         "Permanently delete everything in Trash?" => "Gesamten Papierkorb endgültig leeren?",
