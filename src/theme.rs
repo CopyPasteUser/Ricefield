@@ -4,7 +4,7 @@ use std::{fs, io::Read, path::Path};
 
 const MAX_THEME_BYTES: u64 = 256 * 1024;
 
-/// The looks offered in pickers (released rices: Cobalt/Win10, XP Luna,
+/// The looks offered in pickers (released rices: Cobalt/Win10, Luna,
 /// Meridian/macOS). The others stay bundled for existing configs and the
 /// XFCE path but are hidden.
 pub const RELEASED_IDS: &[&str] = &["win10", "xp-luna", "macos"];

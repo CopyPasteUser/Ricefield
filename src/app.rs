@@ -8694,7 +8694,7 @@ impl Explorer {
                 });
                 ui.menu_button(egui::RichText::new("Help").color(menu_text), |ui| {
                     ui.set_min_width(280.0);
-                    ui.strong("RiceField · XP Luna");
+                    ui.strong("RiceField · Luna");
                     ui.label("A Linux file manager with original XP-inspired visuals.");
                     ui.label("Keyboard shortcuts: Ctrl+N, Ctrl+T, F3, Ctrl+F.");
                     ui.separator();
