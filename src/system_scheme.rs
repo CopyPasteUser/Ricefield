@@ -9,6 +9,7 @@
 //! An explicit `RICEBOWL_COLOR_SCHEME` (never exported by RiceBowl) overrides everything.
 
 use std::io::{BufRead, BufReader, Read};
+use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver};
@@ -172,7 +173,8 @@ pub struct Watcher {
 impl Watcher {
     pub fn start(ctx: eframe::egui::Context) -> Self {
         let (tx, rx) = mpsc::channel();
-        let spawned = Command::new("gdbus")
+        let mut command = Command::new("gdbus");
+        command
             .args([
                 "monitor",
                 "--session",
@@ -183,8 +185,20 @@ impl Watcher {
             ])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn();
+            .stderr(Stdio::null());
+        // The app may exit without running destructors (process::exit, signals): make the
+        // kernel end the monitor with its parent instead of leaving an orphan.
+        // SAFETY: only async-signal-safe libc calls between fork and exec.
+        unsafe {
+            command.pre_exec(|| {
+                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+                if libc::getppid() == 1 {
+                    libc::_exit(0);
+                }
+                Ok(())
+            });
+        }
+        let spawned = command.spawn();
         let Ok(mut child) = spawned else {
             return Self { rx, child: None };
         };
@@ -239,6 +253,18 @@ mod tests {
         assert_eq!(parse_portal_text(line), Some(true));
         let other = "/org/freedesktop/portal/desktop: org.freedesktop.portal.Settings.SettingChanged ('org.freedesktop.appearance', 'accent-color', <uint32 1>)";
         assert_eq!(parse_portal_text(other), None);
+    }
+
+    #[test]
+    fn monitor_child_is_killed_on_drop() {
+        let child = Command::new("sleep").arg("30").spawn().unwrap();
+        let pid = child.id();
+        drop(Watcher {
+            rx: mpsc::channel().1,
+            child: Some(child),
+        });
+        // `wait()` in Drop reaped it, so the pid no longer exists.
+        assert_ne!(unsafe { libc::kill(pid as i32, 0) }, 0);
     }
 
     #[test]
