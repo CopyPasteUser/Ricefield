@@ -39,6 +39,7 @@ mod shell_art;
 mod shell_components;
 mod shell_renderer;
 mod tags;
+mod system_scheme;
 mod theme;
 mod theme_editor;
 mod theme_events;
@@ -75,6 +76,7 @@ fn main() -> eframe::Result {
         if env::args_os().len() != 2 {
             invalid_argument("--file-picker must be used on its own");
         }
+        system_scheme::publish(system_scheme::current());
         return picker::run();
     }
     let mut selected_theme = None;
@@ -167,6 +169,7 @@ fn main() -> eframe::Result {
     }
     // RiceBowl supplies a disposable profile only to clients launched inside
     // its session. Explicit CLI options always take precedence.
+    system_scheme::publish(system_scheme::current());
     let startup = app::Startup::new(selected_theme, theme_file);
     if xwayland_dnd {
         if !xwayland_dnd_available(

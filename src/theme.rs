@@ -9,6 +9,38 @@ const MAX_THEME_BYTES: u64 = 256 * 1024;
 /// XFCE path but are hidden.
 pub const RELEASED_IDS: &[&str] = &["win10", "xp-luna", "macos"];
 
+/// Dark variants of the two looks that have one (Windows 10 and macOS); Luna and the
+/// older looks stay light like the systems they imitate. Colours match the native shell's
+/// dark tokens in `app/native.rs`.
+fn dark_palette(id: &str) -> Option<Palette> {
+    let (background, chrome, panel, sidebar, text, muted, accent, selection, border, folder, file) =
+        match id {
+            "win10" => (
+                "#202020", "#202020", "#191919", "#202020", "#ffffff", "#a5a5a5", "#0078d7",
+                "#454545", "#3d3d3d", "#e8bd5a", "#5aa7e0",
+            ),
+            "macos" => (
+                "#2d2d2f", "#2d2d2f", "#1e1e1e", "#2a2a2c", "#e6e6e6", "#9a9a9d", "#0a84ff",
+                "#1f4f8f", "#3a3a3c", "#459deb", "#7f8da3",
+            ),
+            _ => return None,
+        };
+    let own = |value: &str| value.to_owned();
+    Some(Palette {
+        background: own(background),
+        chrome: own(chrome),
+        panel: own(panel),
+        sidebar: own(sidebar),
+        text: own(text),
+        muted: own(muted),
+        accent: own(accent),
+        selection: own(selection),
+        border: own(border),
+        folder: own(folder),
+        file: own(file),
+    })
+}
+
 pub const BUILTIN_IDS: &[&str] = &[
     "win7",
     "xp-luna",
@@ -347,6 +379,11 @@ impl Theme {
     pub fn builtin(id: &str) -> Option<Self> {
         let mut theme = Self::from_text(Self::builtin_source(id)?).ok()?;
         theme.native = true;
+        if crate::system_scheme::cached() == Some(true)
+            && let Some(dark) = dark_palette(id)
+        {
+            theme.palette = dark;
+        }
         Some(theme)
     }
 
@@ -761,6 +798,24 @@ mod tests {
         fs::create_dir(&path).unwrap();
         assert!(Theme::from_file(&path).is_err());
         fs::remove_dir(&path).unwrap();
+    }
+
+    #[test]
+    fn dark_scheme_gives_win10_and_macos_a_dark_palette_and_leaves_luna_light() {
+        // Process-wide cache: set, assert, restore in one test to avoid races.
+        crate::system_scheme::publish(Some(true));
+        let ten = Theme::builtin("win10").unwrap();
+        let mac = Theme::builtin("macos").unwrap();
+        let luna = Theme::builtin("xp-luna").unwrap();
+        crate::system_scheme::publish(Some(false));
+        let ten_light = Theme::builtin("win10").unwrap();
+        crate::system_scheme::publish(None);
+        assert!(ten.is_dark() && mac.is_dark());
+        assert!(!luna.is_dark());
+        assert!(!ten_light.is_dark());
+        for theme in [&ten, &mac] {
+            theme.validate().unwrap();
+        }
     }
 
     #[test]

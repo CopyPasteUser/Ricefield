@@ -2082,6 +2082,7 @@ pub struct Explorer {
     theme_last_check: Instant,
     theme_watch_path: Option<PathBuf>,
     theme_watcher: Option<theme_events::Watcher>,
+    scheme_watcher: Option<crate::system_scheme::Watcher>,
     theme_reload_sender: Sender<ThemeReloadResult>,
     theme_reload_receiver: Receiver<ThemeReloadResult>,
     theme_reload_generation: u64,
@@ -2384,6 +2385,7 @@ impl Explorer {
             theme_last_check: Instant::now(),
             theme_watch_path: None,
             theme_watcher: None,
+            scheme_watcher: None,
             theme_reload_sender,
             theme_reload_receiver,
             theme_reload_generation: 0,
@@ -7290,6 +7292,23 @@ impl Explorer {
             self.status = Some(("Folder bookmarked".into(), false));
         }
         self.dirty_config = true;
+    }
+
+    /// Bundled Windows 10 / macOS looks follow the desktop's light/dark preference live.
+    /// Looks loaded from a file (including RiceBowl's own profile, which it rewrites on a
+    /// switch) are left to their file.
+    fn follow_system_scheme(&mut self, context: &egui::Context) {
+        let watcher = self
+            .scheme_watcher
+            .get_or_insert_with(|| crate::system_scheme::Watcher::start(context.clone()));
+        if watcher.take_change().is_none() || self.theme_file.is_some() || !self.theme.native {
+            return;
+        }
+        let id = self.theme.id.clone();
+        if let Some(theme) = Theme::builtin(&id) {
+            self.theme = theme;
+            self.theme.apply(context);
+        }
     }
 
     fn set_theme(&mut self, context: &egui::Context, id: &str) {
@@ -15730,6 +15749,7 @@ impl eframe::App for Explorer {
         }
         self.poll_background(&context);
         self.poll_desktop(&context);
+        self.follow_system_scheme(&context);
         if self.theme_watch_path != self.theme_file {
             // Dropping the old watcher stops its worker after at most 500 ms.
             self.theme_watcher = None;
