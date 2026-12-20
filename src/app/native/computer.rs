@@ -499,7 +499,11 @@ impl Explorer {
             } else {
                 0.5
             };
-            let picture = look.picture(drive.picture());
+            let picture = if look.skin == Skin::Phantom && drive.removable && !drive.network {
+                "removable".to_owned()
+            } else {
+                look.picture(drive.picture())
+            };
             let response =
                 self.page_tile(ui, look, rect, &drive.path, &drive.title, &picture, opacity);
             if look.skin == Skin::Ten {
@@ -616,37 +620,10 @@ impl Explorer {
                     painter.rect_filled(rect, 0.0, Color32::from_rgb(0x2a, 0x08, 0x0c));
                 }
                 let icon = Rect::from_min_size(rect.min + vec2(5.0, 5.0), vec2(48.0, 48.0));
-                // Original Noir-Comic drive/folder badge (no Cobalt blue icon).
-                let card = vec![
-                    pos2(icon.left() + 4.0, icon.top() + 2.0),
-                    pos2(icon.right() - 1.0, icon.top() + 2.0),
-                    pos2(icon.right() - 5.0, icon.bottom() - 2.0),
-                    pos2(icon.left(), icon.bottom() - 2.0),
-                ];
-                painter.add(egui::Shape::convex_polygon(
-                    card,
-                    Color32::from_rgb(0x0a, 0x0a, 0x0c),
-                    egui::Stroke::new(2.0, Color32::WHITE),
-                ));
-                let stripe = vec![
-                    pos2(icon.left() + 3.0, icon.bottom() - 12.0),
-                    pos2(icon.right() - 4.0, icon.bottom() - 12.0),
-                    pos2(icon.right() - 6.0, icon.bottom() - 4.0),
-                    pos2(icon.left() + 1.0, icon.bottom() - 4.0),
-                ];
-                painter.add(egui::Shape::convex_polygon(
-                    stripe,
-                    Color32::from_rgb(0xd9, 0x04, 0x16),
-                    egui::Stroke::NONE,
-                ));
-                let inner = Rect::from_center_size(icon.center() - vec2(0.0, 3.0), vec2(24.0, 14.0));
-                painter.rect_filled(inner, 0.0, Color32::WHITE);
-                painter.rect_filled(
-                    Rect::from_min_size(inner.min + vec2(3.0, 4.0), vec2(12.0, 3.0)),
-                    0.0,
-                    Color32::from_rgb(0x0a, 0x0a, 0x0c),
-                );
-                let has_bar = picture.ends_with("drive") || picture.ends_with("network");
+                paint_phantom_computer_icon(&painter, icon, picture);
+                let has_bar = picture.ends_with("drive")
+                    || picture.ends_with("network")
+                    || picture.ends_with("removable");
                 let y = if has_bar {
                     rect.top() + 12.0
                 } else {
@@ -725,6 +702,230 @@ impl Explorer {
             }
         }
         response
+    }
+}
+
+/// Distinct Noir-Comic geometric glyph per Computer page entry kind.
+fn paint_phantom_computer_icon(painter: &egui::Painter, icon: Rect, picture: &str) {
+    let ink = Color32::from_rgb(0x0a, 0x0a, 0x0c);
+    let crimson = Color32::from_rgb(0xd9, 0x04, 0x16);
+    let white = Color32::WHITE;
+    let card = vec![
+        pos2(icon.left() + 4.0, icon.top() + 2.0),
+        pos2(icon.right() - 1.0, icon.top() + 2.0),
+        pos2(icon.right() - 5.0, icon.bottom() - 2.0),
+        pos2(icon.left(), icon.bottom() - 2.0),
+    ];
+    painter.add(egui::Shape::convex_polygon(
+        card,
+        ink,
+        egui::Stroke::new(2.0, white),
+    ));
+    let stripe = vec![
+        pos2(icon.left() + 3.0, icon.bottom() - 10.0),
+        pos2(icon.right() - 4.0, icon.bottom() - 10.0),
+        pos2(icon.right() - 6.0, icon.bottom() - 4.0),
+        pos2(icon.left() + 1.0, icon.bottom() - 4.0),
+    ];
+    painter.add(egui::Shape::convex_polygon(
+        stripe,
+        crimson,
+        egui::Stroke::NONE,
+    ));
+
+    let c = icon.center() - vec2(0.0, 3.0);
+    let stroke = egui::Stroke::new(2.0, white);
+    let kind = picture.rsplit('/').next().unwrap_or(picture);
+    match kind {
+        "drive" | "harddisk" | "disk" => {
+            let body = Rect::from_center_size(c, vec2(26.0, 18.0));
+            painter.rect_filled(body, 0.0, white);
+            painter.circle_filled(pos2(c.x - 3.0, c.y), 5.5, ink);
+            painter.circle_filled(pos2(c.x - 3.0, c.y), 2.0, white);
+            painter.rect_filled(
+                Rect::from_center_size(pos2(c.x + 8.0, c.y + 4.0), vec2(4.0, 3.0)),
+                0.0,
+                crimson,
+            );
+        }
+        "removable" | "usb" | "external" => {
+            painter.rect_stroke(
+                Rect::from_center_size(pos2(c.x, c.y + 3.0), vec2(12.0, 15.0)),
+                0.0,
+                stroke,
+                egui::StrokeKind::Middle,
+            );
+            painter.rect_filled(
+                Rect::from_center_size(pos2(c.x, c.y - 7.0), vec2(8.0, 6.0)),
+                0.0,
+                white,
+            );
+            painter.rect_filled(
+                Rect::from_center_size(pos2(c.x, c.y + 3.0), vec2(4.0, 7.0)),
+                0.0,
+                crimson,
+            );
+        }
+        "network" | "server" => {
+            painter.circle_stroke(c, 9.5, stroke);
+            painter.line_segment([pos2(c.x - 9.5, c.y), pos2(c.x + 9.5, c.y)], stroke);
+            painter.add(egui::Shape::closed_line(
+                vec![
+                    pos2(c.x, c.y - 9.5),
+                    pos2(c.x + 4.5, c.y),
+                    pos2(c.x, c.y + 9.5),
+                    pos2(c.x - 4.5, c.y),
+                ],
+                egui::Stroke::new(1.6, white),
+            ));
+            painter.circle_filled(pos2(c.x + 7.0, c.y - 7.0), 2.8, crimson);
+        }
+        "home" => {
+            let roof = vec![
+                pos2(c.x, c.y - 10.0),
+                pos2(c.x + 12.0, c.y),
+                pos2(c.x - 12.0, c.y),
+            ];
+            painter.add(egui::Shape::convex_polygon(roof, white, egui::Stroke::NONE));
+            painter.rect_filled(
+                Rect::from_min_max(pos2(c.x - 8.5, c.y), pos2(c.x + 8.5, c.y + 10.0)),
+                0.0,
+                white,
+            );
+            painter.rect_filled(
+                Rect::from_min_max(pos2(c.x - 2.5, c.y + 3.0), pos2(c.x + 2.5, c.y + 10.0)),
+                0.0,
+                crimson,
+            );
+        }
+        "desktop" => {
+            let screen = Rect::from_center_size(pos2(c.x, c.y - 2.0), vec2(22.0, 14.0));
+            painter.rect_stroke(screen, 0.0, stroke, egui::StrokeKind::Middle);
+            painter.rect_filled(screen.shrink(3.0), 0.0, crimson);
+            painter.line_segment([pos2(c.x, c.y + 5.0), pos2(c.x, c.y + 9.0)], stroke);
+            painter.line_segment(
+                [pos2(c.x - 6.0, c.y + 9.5), pos2(c.x + 6.0, c.y + 9.5)],
+                stroke,
+            );
+        }
+        "documents" | "document" => {
+            let page = Rect::from_center_size(c, vec2(17.0, 21.0));
+            painter.rect_filled(page, 0.0, white);
+            let fold = vec![
+                pos2(page.right() - 6.0, page.top()),
+                pos2(page.right(), page.top() + 6.0),
+                pos2(page.right() - 6.0, page.top() + 6.0),
+            ];
+            painter.add(egui::Shape::convex_polygon(fold, crimson, egui::Stroke::NONE));
+            for dy in [-3.0, 1.5, 6.0] {
+                painter.line_segment(
+                    [
+                        pos2(page.left() + 3.0, c.y + dy),
+                        pos2(page.right() - 3.0, c.y + dy),
+                    ],
+                    egui::Stroke::new(1.8, ink),
+                );
+            }
+        }
+        "downloads" | "download" => {
+            painter.line_segment(
+                [pos2(c.x, c.y - 10.0), pos2(c.x, c.y + 3.0)],
+                egui::Stroke::new(3.0, white),
+            );
+            let arrow = vec![
+                pos2(c.x - 6.5, c.y - 1.5),
+                pos2(c.x + 6.5, c.y - 1.5),
+                pos2(c.x, c.y + 5.5),
+            ];
+            painter.add(egui::Shape::convex_polygon(
+                arrow,
+                crimson,
+                egui::Stroke::NONE,
+            ));
+            painter.line_segment(
+                [pos2(c.x - 9.0, c.y + 9.0), pos2(c.x + 9.0, c.y + 9.0)],
+                stroke,
+            );
+        }
+        "music" | "audio" => {
+            painter.line_segment(
+                [pos2(c.x - 4.0, c.y + 5.0), pos2(c.x - 4.0, c.y - 8.0)],
+                stroke,
+            );
+            painter.line_segment(
+                [pos2(c.x + 6.0, c.y + 3.0), pos2(c.x + 6.0, c.y - 10.0)],
+                stroke,
+            );
+            painter.line_segment(
+                [pos2(c.x - 4.0, c.y - 8.0), pos2(c.x + 6.0, c.y - 10.0)],
+                egui::Stroke::new(3.2, crimson),
+            );
+            painter.circle_filled(pos2(c.x - 6.5, c.y + 5.5), 3.6, white);
+            painter.circle_filled(pos2(c.x + 3.5, c.y + 3.5), 3.6, white);
+        }
+        "pictures" | "picture" | "images" => {
+            let frame = Rect::from_center_size(c, vec2(22.0, 17.0));
+            painter.rect_stroke(frame, 0.0, stroke, egui::StrokeKind::Middle);
+            let mtn = vec![
+                pos2(frame.left() + 2.0, frame.bottom() - 2.0),
+                pos2(c.x - 3.0, c.y - 2.0),
+                pos2(c.x + 2.0, c.y + 2.0),
+                pos2(c.x + 6.0, c.y - 4.0),
+                pos2(frame.right() - 2.0, frame.bottom() - 2.0),
+            ];
+            painter.add(egui::Shape::line(mtn, egui::Stroke::new(2.0, white)));
+            painter.circle_filled(pos2(frame.left() + 6.0, frame.top() + 5.0), 2.5, crimson);
+        }
+        "videos" | "video" | "movies" => {
+            let frame = Rect::from_center_size(c, vec2(22.0, 17.0));
+            painter.rect_stroke(frame, 0.0, stroke, egui::StrokeKind::Middle);
+            let play = vec![
+                pos2(c.x - 3.5, c.y - 4.5),
+                pos2(c.x + 5.5, c.y),
+                pos2(c.x - 3.5, c.y + 4.5),
+            ];
+            painter.add(egui::Shape::convex_polygon(
+                play,
+                crimson,
+                egui::Stroke::NONE,
+            ));
+        }
+        "trash" | "bin" => {
+            painter.line_segment(
+                [pos2(c.x - 9.0, c.y - 6.0), pos2(c.x + 9.0, c.y - 6.0)],
+                stroke,
+            );
+            painter.rect_filled(
+                Rect::from_center_size(pos2(c.x, c.y - 8.5), vec2(7.0, 2.5)),
+                0.0,
+                crimson,
+            );
+            painter.rect_stroke(
+                Rect::from_min_max(pos2(c.x - 7.0, c.y - 4.0), pos2(c.x + 7.0, c.y + 9.0)),
+                0.0,
+                stroke,
+                egui::StrokeKind::Middle,
+            );
+            painter.line_segment(
+                [pos2(c.x - 2.5, c.y - 2.0), pos2(c.x - 2.5, c.y + 7.0)],
+                egui::Stroke::new(1.5, white),
+            );
+            painter.line_segment(
+                [pos2(c.x + 2.5, c.y - 2.0), pos2(c.x + 2.5, c.y + 7.0)],
+                egui::Stroke::new(1.5, white),
+            );
+        }
+        _ => {
+            let tab = Rect::from_min_max(pos2(c.x - 11.0, c.y - 9.0), pos2(c.x - 1.0, c.y - 4.0));
+            let body = Rect::from_min_max(pos2(c.x - 11.0, c.y - 5.0), pos2(c.x + 11.0, c.y + 9.0));
+            painter.rect_filled(tab, 0.0, crimson);
+            painter.rect_filled(body, 0.0, white);
+            painter.rect_filled(
+                Rect::from_min_size(pos2(c.x - 8.0, c.y - 2.0), vec2(12.0, 2.5)),
+                0.0,
+                ink,
+            );
+        }
     }
 }
 
