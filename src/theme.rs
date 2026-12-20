@@ -103,8 +103,12 @@ struct RiceProfile {
 #[serde(deny_unknown_fields)]
 struct RiceProfileAppearance {
     accent: String,
-    surface: String,
-    text: String,
+    /// Absent surface/text mean "follow the desktop": the bundled look keeps
+    /// its own light or dark palette and only the accent is applied.
+    #[serde(default)]
+    surface: Option<String>,
+    #[serde(default)]
+    text: Option<String>,
 }
 
 fn theme_schema_version() -> u32 {
@@ -417,28 +421,38 @@ impl Theme {
             "RiceProfile base_theme is not a supported RiceField theme".to_owned()
         })?;
         for color in [
-            &profile.appearance.accent,
-            &profile.appearance.surface,
-            &profile.appearance.text,
-        ] {
+            Some(&profile.appearance.accent),
+            profile.appearance.surface.as_ref(),
+            profile.appearance.text.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
             if parse_color(color).is_none() {
                 return Err(format!("Invalid RiceProfile color: {color}"));
             }
         }
+        let profile_has_colors = profile.appearance.surface.is_some();
         let appearance = profile.appearance;
-        theme.palette.background = appearance.surface.clone();
-        theme.palette.chrome = appearance.surface.clone();
-        theme.palette.panel = appearance.surface.clone();
-        theme.palette.sidebar = appearance.surface;
-        theme.palette.text = appearance.text.clone();
-        theme.palette.muted = appearance.text;
+        if let Some(surface) = appearance.surface {
+            theme.palette.background = surface.clone();
+            theme.palette.chrome = surface.clone();
+            theme.palette.panel = surface.clone();
+            theme.palette.sidebar = surface;
+        }
+        if let Some(text) = appearance.text {
+            theme.palette.text = text.clone();
+            theme.palette.muted = text;
+        }
         theme.palette.accent = appearance.accent.clone();
         theme.palette.selection = readable_selection(
             &appearance.accent,
             &theme.palette.text,
             &theme.palette.background,
         );
-        theme.palette.border = appearance.accent;
+        if profile_has_colors {
+            theme.palette.border = appearance.accent;
+        }
         theme.name = profile.name;
         theme.validate()?;
         Ok(theme)
@@ -798,6 +812,18 @@ mod tests {
         fs::create_dir(&path).unwrap();
         assert!(Theme::from_file(&path).is_err());
         fs::remove_dir(&path).unwrap();
+    }
+
+    #[test]
+    fn colorless_profile_follows_the_desktop_scheme() {
+        let source = "format_version = 1\nname = \"T\"\nbase_theme = \"macos\"\n\n[appearance]\naccent = \"#2b6ef2\"\n";
+        crate::system_scheme::publish(Some(true));
+        let dark = Theme::from_riceprofile_text(source).unwrap();
+        crate::system_scheme::publish(Some(false));
+        let light = Theme::from_riceprofile_text(source).unwrap();
+        crate::system_scheme::publish(None);
+        assert!(dark.is_dark() && !light.is_dark());
+        assert_eq!(dark.palette.accent, "#2b6ef2");
     }
 
     #[test]

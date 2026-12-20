@@ -7301,7 +7301,16 @@ impl Explorer {
         let watcher = self
             .scheme_watcher
             .get_or_insert_with(|| crate::system_scheme::Watcher::start(context.clone()));
-        if watcher.take_change().is_none() || self.theme_file.is_some() || !self.theme.native {
+        if watcher.take_change().is_none() {
+            return;
+        }
+        if self.theme_file.is_some() {
+            // A RiceBowl profile without explicit colours follows the desktop;
+            // re-read it so the bundled look picks its light or dark palette.
+            self.reload_theme_file(context, true);
+            return;
+        }
+        if !self.theme.native {
             return;
         }
         let id = self.theme.id.clone();
