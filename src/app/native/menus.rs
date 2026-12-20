@@ -6,7 +6,7 @@ use super::*;
 /// View choices with the wording of each original.
 fn views(skin: Skin) -> &'static [(&'static str, &'static str)] {
     match skin {
-        Skin::Ten => &[
+        Skin::Ten | Skin::Phantom => &[
             ("grid", "Large icons"),
             ("compact", "List"),
             ("list", "Details"),
@@ -28,7 +28,7 @@ fn views(skin: Skin) -> &'static [(&'static str, &'static str)] {
 
 fn sorts(skin: Skin) -> &'static [(&'static str, &'static str)] {
     match skin {
-        Skin::Ten => &[
+        Skin::Ten | Skin::Phantom => &[
             ("name", "Name"),
             ("modified", "Date modified"),
             ("type", "Type"),
@@ -658,7 +658,7 @@ impl Explorer {
 
 pub(super) fn new_folder_name(skin: Skin) -> &'static str {
     match skin {
-        Skin::Ten => i18n::tr("New folder"),
+        Skin::Ten | Skin::Phantom => i18n::tr("New folder"),
         Skin::Luna => i18n::tr("New Folder"),
         Skin::Mac => i18n::tr("untitled folder"),
     }

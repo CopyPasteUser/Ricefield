@@ -2008,7 +2008,7 @@ fn properties_title(skin: Option<native::Skin>, path: &Path) -> String {
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.display().to_string());
     match skin {
-        Some(native::Skin::Ten | native::Skin::Luna) => {
+        Some(native::Skin::Ten | native::Skin::Luna | native::Skin::Phantom) => {
             format!("{name} {}", i18n::tr("Properties"))
         }
         Some(native::Skin::Mac) => format!("{name} {}", i18n::tr("Info")),
@@ -13989,7 +13989,7 @@ impl Explorer {
         let mac_properties = properties_skin == Some(native::Skin::Mac);
         let tabbed_properties = properties_skin.is_some() && !mac_properties;
         let (show_general, show_security, show_details) = match properties_skin {
-            Some(native::Skin::Ten | native::Skin::Luna) => (
+            Some(native::Skin::Ten | native::Skin::Luna | native::Skin::Phantom) => (
                 properties_tab == 0,
                 properties_tab == 1,
                 properties_tab == 2,

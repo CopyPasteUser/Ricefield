@@ -19,6 +19,7 @@ mod computer;
 mod luna;
 mod mac;
 pub(super) mod menus;
+mod phantom;
 mod ten;
 
 /// Location of the drive overview. It is no directory: nothing scans, watches
@@ -34,6 +35,7 @@ pub(super) enum Skin {
     Ten,
     Luna,
     Mac,
+    Phantom,
 }
 
 impl Skin {
@@ -47,6 +49,7 @@ impl Skin {
             "win10" => Some(Self::Ten),
             "xp-luna" => Some(Self::Luna),
             "macos" => Some(Self::Mac),
+            "phantom" => Some(Self::Phantom),
             _ => None,
         }
     }
@@ -56,6 +59,7 @@ impl Skin {
             Self::Ten => "win10",
             Self::Luna => "xp-luna",
             Self::Mac => "macos",
+            Self::Phantom => "phantom",
         }
     }
 
@@ -64,7 +68,7 @@ impl Skin {
         match self {
             Self::Ten => "list",
             Self::Luna => "tiles",
-            Self::Mac => "grid",
+            Self::Mac | Self::Phantom => "grid",
         }
     }
 
@@ -73,6 +77,9 @@ impl Skin {
             Self::Ten => "ten",
             Self::Luna => "luna",
             Self::Mac => "mac",
+            // Phantom paints its own pictures; the Windows 10 set is only the
+            // fallback for the few menus that still ask for a picture.
+            Self::Phantom => "ten",
         }
     }
 
@@ -81,6 +88,7 @@ impl Skin {
             Self::Ten => 12.0,
             Self::Luna => 11.5,
             Self::Mac => 13.0,
+            Self::Phantom => 12.5,
         }
     }
 
@@ -88,7 +96,7 @@ impl Skin {
         match self {
             Self::Ten => i18n::tr("This PC"),
             Self::Luna => i18n::tr("My Computer"),
-            Self::Mac => i18n::tr("Computer"),
+            Self::Mac | Self::Phantom => i18n::tr("Computer"),
         }
     }
 }
@@ -105,6 +113,7 @@ pub(super) struct State {
     page_selected: Option<PathBuf>,
     crumb_list: Option<(PathBuf, Vec<(String, PathBuf)>)>,
     rename_when_listed: Option<PathBuf>,
+    phantom_active: Option<phantom::ActiveRow>,
 }
 
 impl Default for State {
@@ -120,6 +129,7 @@ impl Default for State {
             page_selected: None,
             crumb_list: None,
             rename_when_listed: None,
+            phantom_active: None,
         }
     }
 }
@@ -147,6 +157,13 @@ pub(super) struct Look {
     menu_hover_text: Color32,
     size: f32,
 }
+
+pub(super) const PH_BLACK: Color32 = rgb(0x0a0a0c);
+pub(super) const PH_CARD: Color32 = rgb(0x141418);
+pub(super) const PH_RED: Color32 = rgb(0xd90416);
+pub(super) const PH_RED_HOVER: Color32 = rgb(0xff1f33);
+pub(super) const PH_MUTED_ON_BLACK: Color32 = rgb(0xb8b8c0);
+pub(super) const PH_MUTED_ON_WHITE: Color32 = rgb(0x4a4a52);
 
 const fn rgb(value: u32) -> Color32 {
     Color32::from_rgb((value >> 16) as u8, (value >> 8) as u8, value as u8)
@@ -231,6 +248,27 @@ impl Look {
                 menu: rgb(0xf3f3f3),
                 menu_line: rgb(0xd2d2d2),
                 menu_hover: accent,
+                menu_hover_text: Color32::WHITE,
+                size,
+            },
+            // Noir comic: the file area stays bright white for both schemes and
+            // the chrome stays black, so light and dark share one look.
+            (Skin::Phantom, _) => Self {
+                skin,
+                dark: false,
+                accent: PH_RED,
+                text: PH_BLACK,
+                muted: PH_MUTED_ON_WHITE,
+                content: Color32::WHITE,
+                chrome: PH_BLACK,
+                line: Color32::WHITE,
+                hover: PH_RED_HOVER,
+                select: PH_RED,
+                select_line: Color32::WHITE,
+                select_text: Color32::WHITE,
+                menu: PH_BLACK,
+                menu_line: Color32::WHITE,
+                menu_hover: PH_RED,
                 menu_hover_text: Color32::WHITE,
                 size,
             },
@@ -320,6 +358,18 @@ fn font_files(skin: Option<Skin>) -> (&'static [&'static str], &'static [&'stati
                 "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
             ],
         ),
+        Some(Skin::Phantom) => (
+            &[
+                "/usr/share/fonts/opentype/inter/Inter-SemiBold.otf",
+                "/usr/share/fonts/truetype/inter/Inter-SemiBold.ttf",
+                "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+            ],
+            &[
+                "/usr/share/fonts/opentype/inter/Inter-ExtraBold.otf",
+                "/usr/share/fonts/truetype/inter/Inter-ExtraBold.ttf",
+                "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+            ],
+        ),
         None => (&[], &[]),
     }
 }
@@ -371,6 +421,7 @@ pub(crate) fn dress(theme: &Theme, context: &egui::Context) {
         style.spacing.item_spacing = vec2(6.0, 5.0);
         style.spacing.button_padding = match skin {
             Skin::Mac => vec2(10.0, 3.0),
+            Skin::Phantom => vec2(12.0, 3.0),
             _ => vec2(10.0, 2.0),
         };
         style.spacing.interact_size.y = match skin {
@@ -391,13 +442,13 @@ pub(crate) fn dress(theme: &Theme, context: &egui::Context) {
         }
     });
 
-    let mut visuals = if look.dark {
+    let mut visuals = if look.dark || skin == Skin::Phantom {
         egui::Visuals::dark()
     } else {
         egui::Visuals::light()
     };
     let radius: egui::CornerRadius = match skin {
-        Skin::Ten => 0,
+        Skin::Ten | Skin::Phantom => 0,
         Skin::Luna => 3,
         Skin::Mac => 6,
     }
@@ -408,6 +459,7 @@ pub(crate) fn dress(theme: &Theme, context: &egui::Context) {
         (Skin::Luna, _) => (rgb(0xf6f5ef), rgb(0x003c74), rgb(0xfdf4dc), rgb(0xe5a01a)),
         (Skin::Mac, false) => (Color32::WHITE, rgb(0xcfcfcf), rgb(0xf4f4f4), rgb(0xbdbdbd)),
         (Skin::Mac, true) => (rgb(0x5e5e60), rgb(0x6b6b6d), rgb(0x6a6a6c), rgb(0x7a7a7c)),
+        (Skin::Phantom, _) => (PH_BLACK, Color32::WHITE, PH_RED_HOVER, Color32::WHITE),
     };
     let dialog = match (skin, look.dark) {
         (Skin::Ten, false) => Color32::WHITE,
@@ -415,9 +467,16 @@ pub(crate) fn dress(theme: &Theme, context: &egui::Context) {
         (Skin::Luna, _) => look.chrome,
         (Skin::Mac, false) => rgb(0xececec),
         (Skin::Mac, true) => rgb(0x2a2a2c),
+        (Skin::Phantom, _) => PH_CARD,
     };
-    visuals.override_text_color = Some(look.text);
-    visuals.panel_fill = look.content;
+    // Phantom: black panels and obsidian dialogs under white text; only the
+    // file area is white and sets its own text colour.
+    visuals.override_text_color = (skin != Skin::Phantom).then_some(look.text);
+    visuals.panel_fill = if skin == Skin::Phantom {
+        PH_BLACK
+    } else {
+        look.content
+    };
     visuals.window_fill = dialog;
     visuals.window_stroke = Stroke::new(
         1.0,
@@ -427,8 +486,11 @@ pub(crate) fn dress(theme: &Theme, context: &egui::Context) {
             look.menu_line
         },
     );
+    if skin == Skin::Phantom {
+        visuals.window_stroke = Stroke::new(2.0, Color32::WHITE);
+    }
     visuals.window_corner_radius = match skin {
-        Skin::Ten => 0,
+        Skin::Ten | Skin::Phantom => 0,
         Skin::Luna => 5,
         Skin::Mac => 10,
     }
@@ -439,17 +501,28 @@ pub(crate) fn dress(theme: &Theme, context: &egui::Context) {
     }
     .into();
     visuals.popup_shadow = egui::Shadow {
-        offset: if skin == Skin::Mac { [0, 4] } else { [3, 3] },
-        blur: if skin == Skin::Mac { 14 } else { 4 },
+        offset: match skin {
+            Skin::Mac => [0, 4],
+            Skin::Phantom => [4, 4],
+            _ => [3, 3],
+        },
+        blur: match skin {
+            Skin::Mac => 14,
+            Skin::Phantom => 0,
+            _ => 4,
+        },
         spread: 0,
         color: Color32::from_black_alpha(if skin == Skin::Mac { 70 } else { 60 }),
     };
     visuals.extreme_bg_color = match (skin, look.dark) {
         (Skin::Ten, true) => rgb(0x191919),
         (Skin::Mac, true) => rgb(0x1e1e1e),
+        (Skin::Phantom, _) => PH_BLACK,
         _ => Color32::WHITE,
     };
-    visuals.selection.bg_fill = if skin == Skin::Ten && !look.dark {
+    visuals.selection.bg_fill = if skin == Skin::Phantom {
+        PH_RED
+    } else if skin == Skin::Ten && !look.dark {
         rgb(0x99c9ef)
     } else if skin == Skin::Mac {
         look.accent.gamma_multiply(0.45)
@@ -458,12 +531,30 @@ pub(crate) fn dress(theme: &Theme, context: &egui::Context) {
     } else {
         rgb(0x2a5f94)
     };
-    visuals.selection.stroke = Stroke::new(1.0, look.accent);
-    visuals.hyperlink_color = look.accent;
+    visuals.selection.stroke = Stroke::new(
+        1.0,
+        if skin == Skin::Phantom {
+            Color32::WHITE
+        } else {
+            look.accent
+        },
+    );
+    visuals.hyperlink_color = if skin == Skin::Phantom {
+        PH_RED_HOVER
+    } else {
+        look.accent
+    };
     let widgets = &mut visuals.widgets;
     widgets.noninteractive.bg_fill = dialog;
     widgets.noninteractive.bg_stroke = Stroke::new(1.0, look.line);
-    widgets.noninteractive.fg_stroke = Stroke::new(1.0, look.text);
+    widgets.noninteractive.fg_stroke = Stroke::new(
+        1.0,
+        if skin == Skin::Phantom {
+            Color32::WHITE
+        } else {
+            look.text
+        },
+    );
     for (state, fill, line) in [
         (&mut widgets.inactive, face, face_line),
         (&mut widgets.hovered, face_hover, hover_line),
@@ -472,8 +563,15 @@ pub(crate) fn dress(theme: &Theme, context: &egui::Context) {
     ] {
         state.bg_fill = fill;
         state.weak_bg_fill = fill;
-        state.bg_stroke = Stroke::new(1.0, line);
-        state.fg_stroke = Stroke::new(1.0, look.text);
+        state.bg_stroke = Stroke::new(if skin == Skin::Phantom { 2.0 } else { 1.0 }, line);
+        state.fg_stroke = Stroke::new(
+            1.0,
+            if skin == Skin::Phantom {
+                Color32::WHITE
+            } else {
+                look.text
+            },
+        );
         state.expansion = 0.0;
         state.corner_radius = radius;
     }
@@ -485,10 +583,18 @@ pub(crate) fn dress(theme: &Theme, context: &egui::Context) {
         (Skin::Luna, _) => (rgb(0xbdd0fb), rgb(0xa0bbf8)),
         (Skin::Mac, false) => (rgb(0xb9b9b9), rgb(0x8d8d8d)),
         (Skin::Mac, true) => (rgb(0x6c6c6e), rgb(0x8d8d90)),
+        (Skin::Phantom, _) => (Color32::WHITE, PH_RED_HOVER),
     };
     widgets.inactive.bg_fill = bar.0;
     widgets.hovered.bg_fill = bar.1;
     widgets.active.bg_fill = bar.1;
+    if skin == Skin::Phantom {
+        // Pressed and open controls turn red; hovering is the brighter red.
+        for state in [&mut widgets.active, &mut widgets.open] {
+            state.bg_fill = PH_RED;
+            state.weak_bg_fill = PH_RED;
+        }
+    }
     context.all_styles_mut(|style| style.visuals = visuals.clone());
 }
 
@@ -604,6 +710,7 @@ fn menu_row(ui: &mut Ui, look: &Look, row: MenuRow<'_>) -> Response {
         Skin::Ten => (22.0, 32.0, 26.0),
         Skin::Luna => (19.0, 22.0, 20.0),
         Skin::Mac => (22.0, 18.0, 16.0),
+        Skin::Phantom => (26.0, 24.0, 22.0),
     };
     let font = if row.strong { look.bold() } else { look.font() };
     let keys = i18n::keys(row.keys);
@@ -638,15 +745,28 @@ fn menu_row(ui: &mut Ui, look: &Look, row: MenuRow<'_>) -> Response {
         let radius = if look.skin == Skin::Mac { 4.0 } else { 0.0 };
         ui.painter().rect_filled(rect, radius, look.menu_hover);
     }
-    let color = if !row.enabled {
+    // Phantom menus are black: the grey of the light shells would vanish there.
+    let muted = if look.skin == Skin::Phantom {
+        PH_MUTED_ON_BLACK
+    } else {
+        look.muted
+    };
+    let color = if look.skin == Skin::Phantom && !row.enabled {
+        rgb(0x8a8a92)
+    } else if !row.enabled {
         look.muted.gamma_multiply(0.75)
     } else if lit {
         look.menu_hover_text
+    } else if look.skin == Skin::Phantom {
+        Color32::WHITE
     } else {
         look.text
     };
     let middle = rect.center().y;
-    if let Some(icon) = row.icon {
+    if let Some(icon) = row
+        .icon
+        .filter(|icon| look.skin != Skin::Phantom || icon.starts_with("glyph/"))
+    {
         let side = if icon.starts_with("glyph/") {
             12.0
         } else {
@@ -682,7 +802,7 @@ fn menu_row(ui: &mut Ui, look: &Look, row: MenuRow<'_>) -> Response {
             Align2::RIGHT_CENTER,
             row.keys,
             look.font(),
-            if lit { color } else { look.muted },
+            if lit { color } else { muted },
             keys_width,
         );
     }
@@ -764,11 +884,15 @@ fn menu_line(ui: &mut Ui, look: &Look) {
         Skin::Ten => 30.0,
         Skin::Luna => 1.0,
         Skin::Mac => 8.0,
+        Skin::Phantom => 6.0,
     };
     ui.painter().hline(
         rect.left() + inset..=rect.right() - if look.skin == Skin::Ten { 4.0 } else { inset },
         rect.center().y.floor() + 0.5,
-        Stroke::new(1.0, look.menu_line),
+        Stroke::new(
+            if look.skin == Skin::Phantom { 2.0 } else { 1.0 },
+            look.menu_line,
+        ),
     );
 }
 
@@ -784,7 +908,7 @@ fn menu_frame(look: &Look) -> egui::Frame {
     egui::Frame::new()
         .fill(look.menu)
         .stroke(Stroke::new(
-            1.0,
+            if look.skin == Skin::Phantom { 2.0 } else { 1.0 },
             match (look.skin, look.dark) {
                 (Skin::Ten, _) => rgb(0xa0a0a0),
                 _ => look.menu_line,
@@ -796,14 +920,18 @@ fn menu_frame(look: &Look) -> egui::Frame {
             _ => 2,
         })
         .shadow(egui::Shadow {
-            offset: if look.skin == Skin::Mac {
-                [0, 5]
-            } else {
-                [3, 3]
+            offset: match look.skin {
+                Skin::Mac => [0, 5],
+                Skin::Phantom => [4, 4],
+                _ => [3, 3],
             },
-            blur: if look.skin == Skin::Mac { 16 } else { 4 },
+            blur: match look.skin {
+                Skin::Mac => 16,
+                Skin::Phantom => 0,
+                _ => 4,
+            },
             spread: 0,
-            color: Color32::from_black_alpha(70),
+            color: Color32::from_black_alpha(if look.skin == Skin::Phantom { 160 } else { 70 }),
         })
 }
 
@@ -1099,15 +1227,19 @@ pub(super) fn cells(skin: Skin, view: &str, zoom: f32, width: f32) -> Cells {
         (Skin::Luna, "tiles") => (vec2(214.0, 58.0), vec2(6.0, 4.0), 12.0),
         (Skin::Luna, "compact") => (vec2(200.0, 18.0), vec2(8.0, 0.0), 4.0),
         (Skin::Mac, "grid" | "tiles") => (vec2(112.0, 114.0) * zoom, vec2(6.0, 10.0), 16.0),
+        (Skin::Phantom, "grid") => (vec2(136.0, 124.0) * zoom, vec2(8.0, 8.0), 14.0),
+        (Skin::Phantom, "tiles") => (vec2(246.0, 60.0), vec2(6.0, 6.0), 12.0),
+        (Skin::Phantom, "compact") => (vec2(230.0, 24.0), vec2(6.0, 2.0), 12.0),
         (Skin::Mac, "compact") => (vec2(230.0, 22.0), vec2(4.0, 1.0), 10.0),
         _ => {
             let height = match skin {
                 Skin::Ten => 22.0,
                 Skin::Luna => 18.0,
                 Skin::Mac => 24.0,
+                Skin::Phantom => 26.0,
             };
             let pad = match skin {
-                Skin::Ten => 12.0,
+                Skin::Ten | Skin::Phantom => 12.0,
                 Skin::Luna => 0.0,
                 Skin::Mac => 10.0,
             };
@@ -1161,7 +1293,7 @@ impl Column {
     fn title(self, skin: Skin) -> &'static str {
         match (self, skin) {
             (Self::Name, _) => i18n::tr("Name"),
-            (Self::Modified, Skin::Ten) => i18n::tr("Date modified"),
+            (Self::Modified, Skin::Ten | Skin::Phantom) => i18n::tr("Date modified"),
             (Self::Modified, _) => i18n::tr("Date Modified"),
             (Self::Type, Skin::Mac) => i18n::tr("Kind"),
             (Self::Type, _) => i18n::tr("Type"),
@@ -1174,7 +1306,7 @@ impl Column {
 /// drops the last ones instead of squeezing the name.
 fn columns(skin: Skin, width: f32) -> Vec<(Column, f32)> {
     let (rest, smallest, largest): (&[(Column, f32)], f32, f32) = match skin {
-        Skin::Ten => (
+        Skin::Ten | Skin::Phantom => (
             &[
                 (Column::Modified, 140.0),
                 (Column::Type, 128.0),
@@ -1286,6 +1418,7 @@ impl Explorer {
             Skin::Ten => self.ten_shell(ui, &look),
             Skin::Luna => self.luna_shell(ui, &look),
             Skin::Mac => self.mac_shell(ui, &look),
+            Skin::Phantom => self.phantom_shell(ui, &look),
         }
         self.window_edges(ui);
     }
@@ -1544,6 +1677,7 @@ impl Explorer {
                 Skin::Ten => i18n::tr("Unpin from Quick access"),
                 Skin::Luna => i18n::tr("Remove from Favorites"),
                 Skin::Mac => i18n::tr("Remove from Sidebar"),
+                Skin::Phantom => i18n::tr("Remove from Bookmarks"),
             };
             if menu_item(ui, look, None, label, "", true) {
                 self.config.bookmarks.remove(index);
@@ -1789,6 +1923,18 @@ impl Explorer {
         if self.tabs.len() < 2 {
             return;
         }
+        // The tab strip of Phantom sits on black: its text must be white there.
+        let tab_look;
+        let look = if look.skin == Skin::Phantom {
+            tab_look = Look {
+                text: Color32::WHITE,
+                muted: PH_MUTED_ON_BLACK,
+                ..look.clone()
+            };
+            &tab_look
+        } else {
+            look
+        };
         egui::Panel::top("native_tabs")
             .exact_size(if look.skin == Skin::Mac { 29.0 } else { 27.0 })
             .show_separator_line(false)
@@ -1847,7 +1993,15 @@ impl Explorer {
                             egui::StrokeKind::Inside,
                         );
                     } else if active {
-                        ui.painter().rect_filled(rect, 0.0, look.content);
+                        ui.painter().rect_filled(
+                            rect,
+                            0.0,
+                            if look.skin == Skin::Phantom {
+                                PH_RED
+                            } else {
+                                look.content
+                            },
+                        );
                     } else if response.hovered() {
                         ui.painter()
                             .rect_filled(rect, 0.0, look.text.gamma_multiply(0.06));
@@ -1938,6 +2092,15 @@ impl Explorer {
                     if look.skin == Skin::Mac && self.config.view != "list" {
                         ui.add_space(12.0);
                     }
+                    if look.skin == Skin::Phantom {
+                        // The canvas is white: its own text is black.
+                        let visuals = ui.visuals_mut();
+                        visuals.override_text_color = Some(look.text);
+                        visuals.weak_text_color = Some(PH_MUTED_ON_WHITE);
+                        visuals.extreme_bg_color = Color32::WHITE;
+                        visuals.selection.bg_fill = PH_RED;
+                        visuals.selection.stroke = Stroke::new(2.0, PH_RED);
+                    }
                     self.file_area(ui, self.active)
                 });
         }
@@ -2026,9 +2189,18 @@ impl Explorer {
             Skin::Ten => 25.0,
             Skin::Luna => 20.0,
             Skin::Mac => 26.0,
+            Skin::Phantom => 28.0,
         };
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
         let painter = ui.painter().clone();
+        if skin == Skin::Phantom {
+            painter.rect_filled(rect, 0.0, PH_BLACK);
+            painter.hline(
+                rect.x_range(),
+                rect.bottom() - 1.5,
+                Stroke::new(3.0, PH_RED),
+            );
+        }
         if skin == Skin::Luna {
             painter.rect_filled(rect, 0.0, rgb(0xebeadb));
             for (index, color) in [0xe2decd, 0xd6d2c2, 0xcbc7b8].into_iter().enumerate() {
@@ -2054,6 +2226,12 @@ impl Explorer {
                 Skin::Luna => (look.text, look.font()),
                 Skin::Mac if active => (look.text, look.bold_sized(11.0)),
                 Skin::Mac => (look.muted, look.sized(11.0)),
+                Skin::Phantom => (Color32::WHITE, look.bold_sized(11.0)),
+            };
+            let title = if skin == Skin::Phantom {
+                &title.to_uppercase()
+            } else {
+                title
             };
             if response.hovered() {
                 match skin {
@@ -2076,13 +2254,17 @@ impl Explorer {
                             Stroke::new(3.0, rgb(0xf9b119)),
                         );
                     }
+                    Skin::Phantom => {
+                        painter.rect_filled(cell.shrink2(vec2(0.0, 1.0)), 0.0, PH_RED);
+                    }
                     Skin::Mac => {}
                 }
             }
             let inset = match (skin, column) {
+                (Skin::Phantom, Column::Name) => 33.0,
                 (Skin::Ten, Column::Name) => 22.0,
                 (Skin::Mac, Column::Name) => 26.0,
-                (Skin::Ten, _) => 7.0,
+                (Skin::Ten | Skin::Phantom, _) => 7.0,
                 _ => 8.0,
             };
             let label = text(
@@ -2128,6 +2310,13 @@ impl Explorer {
                         Stroke::new(1.0, look.line),
                     );
                 }
+                Skin::Phantom => {
+                    painter.vline(
+                        cell.right() - 1.0,
+                        cell.shrink2(vec2(0.0, 5.0)).y_range(),
+                        Stroke::new(2.0, Color32::WHITE),
+                    );
+                }
             }
             if active {
                 let glyph = if self.config.descending {
@@ -2139,12 +2328,17 @@ impl Explorer {
                     Skin::Ten => (pos2(cell.center().x, cell.top() + 4.0), 8.0),
                     Skin::Luna => (pos2(label.right() + 10.0, cell.center().y), 9.0),
                     Skin::Mac => (pos2(cell.right() - 12.0, cell.center().y), 9.0),
+                    Skin::Phantom => (pos2(cell.right() - 14.0, cell.center().y), 9.0),
                 };
                 shell_art::paint(
                     &painter,
                     glyph,
                     Rect::from_center_size(center, vec2(side, side)),
-                    look.muted,
+                    if skin == Skin::Phantom {
+                        Color32::WHITE
+                    } else {
+                        look.muted
+                    },
                 );
             }
             if response.clicked() {
@@ -2174,7 +2368,7 @@ impl Explorer {
         let zoom = self.config.clamped_zoom();
         match (skin, view) {
             (_, "compact") => Rect::from_min_max(pos2(rect.left() + 22.0, rect.top()), rect.max),
-            (Skin::Ten | Skin::Luna, "tiles") => {
+            (Skin::Ten | Skin::Luna | Skin::Phantom, "tiles") => {
                 let left = rect.left() + 58.0;
                 Rect::from_min_size(
                     pos2(left, rect.top() + 6.0),
@@ -2187,12 +2381,16 @@ impl Explorer {
             (Skin::Luna, "grid") => {
                 Rect::from_min_max(pos2(rect.left(), rect.top() + 37.0 * zoom), rect.max)
             }
+            (Skin::Phantom, "grid") => {
+                Rect::from_min_max(pos2(rect.left(), rect.top() + 84.0 * zoom), rect.max)
+            }
             (Skin::Mac, "grid" | "tiles") => {
                 Rect::from_min_max(pos2(rect.left(), rect.top() + 76.0 * zoom), rect.max)
             }
             _ => {
                 let width = columns(skin, rect.width())[0].1;
                 let left = match skin {
+                    Skin::Phantom => 34.0,
                     Skin::Ten => 23.0,
                     Skin::Luna => 22.0,
                     Skin::Mac => 26.0,
@@ -2257,6 +2455,16 @@ impl Explorer {
             Color32::WHITE
         };
         let icon = |area: Rect| {
+            if skin == Skin::Phantom {
+                if let Some((texture, size)) = thumbnail {
+                    let scale = (area.width() / size.x).min(area.height() / size.y).min(1.0);
+                    let image = Rect::from_center_size(area.center(), size * scale);
+                    phantom::framed_thumbnail(&painter, texture, image, faded);
+                } else {
+                    phantom::entry_icon(&painter, area, entry.is_dir, entry.is_symlink, faded);
+                }
+                return;
+            }
             if let Some((texture, size)) = thumbnail {
                 let scale = (area.width() / size.x).min(area.height() / size.y).min(1.0);
                 let image = Rect::from_center_size(area.center(), size * scale);
@@ -2322,6 +2530,77 @@ impl Explorer {
         };
         let middle = rect.center().y;
         match (skin, view) {
+            (Skin::Phantom, "grid") => {
+                let zoom = self.config.clamped_zoom();
+                let side = 64.0 * zoom;
+                let name_area = self.name_rect(skin, rect);
+                if !selected && hovered {
+                    phantom::hover_outline(&painter, rect.shrink(2.0));
+                }
+                icon(Rect::from_center_size(
+                    pos2(rect.center().x, rect.top() + 8.0 + side * 0.5),
+                    vec2(side, side),
+                ));
+                self.phantom_caption(
+                    &painter,
+                    &look,
+                    name_area.left_top(),
+                    &name,
+                    rect.width(),
+                    selected,
+                );
+            }
+            (Skin::Phantom, "tiles") => {
+                self.phantom_row_back(&painter, rect, selected, hovered);
+                icon(Rect::from_min_size(
+                    rect.min + vec2(8.0, 6.0),
+                    vec2(48.0, 48.0),
+                ));
+                let area = self.name_rect(skin, rect);
+                let ink = if selected { Color32::WHITE } else { look.text };
+                self.one_line(&painter, &look, area, &name, ink);
+                let sub = if selected { Color32::WHITE } else { look.muted };
+                let mut lines = vec![type_name(entry, skin)];
+                if !entry.is_dir {
+                    lines.push(short_size(entry.size, skin));
+                }
+                for (index, line) in lines.iter().enumerate() {
+                    text(
+                        &painter,
+                        pos2(area.left(), area.center().y + 15.0 * (index + 1) as f32),
+                        Align2::LEFT_CENTER,
+                        line,
+                        look.font(),
+                        sub,
+                        area.width() - 6.0,
+                    );
+                }
+            }
+            (Skin::Phantom, "compact") => {
+                self.phantom_row_back(&painter, rect, selected, hovered);
+                icon(Rect::from_center_size(
+                    pos2(rect.left() + 14.0, middle),
+                    vec2(18.0, 18.0),
+                ));
+                let ink = if selected { Color32::WHITE } else { look.text };
+                self.one_line(&painter, &look, self.name_rect(skin, rect), &name, ink);
+            }
+            (Skin::Phantom, _) => {
+                self.phantom_row_back(&painter, rect, selected, hovered);
+                icon(Rect::from_center_size(
+                    pos2(rect.left() + 14.0, middle),
+                    vec2(18.0, 18.0),
+                ));
+                let ink = if selected { Color32::WHITE } else { look.text };
+                self.one_line(&painter, &look, self.name_rect(skin, rect), &name, ink);
+                self.detail_columns(
+                    &painter,
+                    &look,
+                    rect,
+                    entry,
+                    if selected { ink } else { look.muted },
+                );
+            }
             (Skin::Ten, "grid") => {
                 box_behind(rect);
                 let side = 96.0 * self.config.clamped_zoom();
@@ -2527,6 +2806,48 @@ impl Explorer {
         (rect, response)
     }
 
+    /// Row of the list, tile and compact views: a red slanted banner when
+    /// selected, a thin red outline under the pointer.
+    fn phantom_row_back(&self, painter: &Painter, rect: Rect, selected: bool, hovered: bool) {
+        if selected {
+            phantom::selection_banner(painter, rect.shrink2(vec2(0.0, 1.0)));
+        } else if hovered {
+            phantom::hover_outline(painter, rect.shrink2(vec2(1.0, 2.0)));
+        }
+    }
+
+    /// Centred name below a picture; the selection is a red slanted banner
+    /// hugging the text.
+    fn phantom_caption(
+        &self,
+        painter: &Painter,
+        look: &Look,
+        top: Pos2,
+        name: &str,
+        width: f32,
+        selected: bool,
+    ) {
+        let ink = if selected { Color32::WHITE } else { look.text };
+        let font = look.bold_sized(12.0);
+        let behind = painter.add(egui::Shape::Noop);
+        let center = pos2(top.x + width * 0.5, top.y + 2.0);
+        let galley = caption(painter, center, name, font, ink, width - 22.0, 2);
+        if selected {
+            let area = galley
+                .rect
+                .translate(center.to_vec2())
+                .expand2(vec2(10.0, 2.0));
+            painter.set(
+                behind,
+                egui::Shape::convex_polygon(
+                    phantom::slant(area, 6.0).to_vec(),
+                    PH_RED,
+                    Stroke::NONE,
+                ),
+            );
+        }
+    }
+
     fn one_line(&self, painter: &Painter, look: &Look, area: Rect, name: &str, ink: Color32) {
         text(
             painter,
@@ -2678,10 +2999,10 @@ impl Explorer {
         let look = self.look(skin);
         let area = ui.max_rect();
         let label = match (skin, filtered) {
-            (Skin::Ten, true) => i18n::tr("No items match your search."),
+            (Skin::Ten | Skin::Phantom, true) => i18n::tr("No items match your search."),
             (Skin::Luna, true) => i18n::tr("Search is complete. There are no results to display."),
             (Skin::Mac, true) => i18n::tr("No Results"),
-            (Skin::Ten, false) => i18n::tr("This folder is empty."),
+            (Skin::Ten | Skin::Phantom, false) => i18n::tr("This folder is empty."),
             // XP and the Finder simply show nothing.
             (_, false) => return,
         };
@@ -2731,6 +3052,7 @@ mod tests {
             ("win10", Some(Skin::Ten)),
             ("xp-luna", Some(Skin::Luna)),
             ("macos", Some(Skin::Mac)),
+            ("phantom", Some(Skin::Phantom)),
             ("win7", None),
         ] {
             assert_eq!(Skin::of(&Theme::builtin(id).unwrap()), skin, "{id}");
@@ -2759,7 +3081,7 @@ mod tests {
 
     #[test]
     fn narrow_lists_drop_columns_before_the_name_gets_too_small() {
-        for skin in [Skin::Ten, Skin::Luna, Skin::Mac] {
+        for skin in [Skin::Ten, Skin::Luna, Skin::Mac, Skin::Phantom] {
             assert_eq!(columns(skin, 1000.0).len(), 4);
             for width in [90.0, 200.0, 330.0, 420.0, 700.0] {
                 let shown = columns(skin, width);
@@ -2774,7 +3096,7 @@ mod tests {
 
     #[test]
     fn every_view_fits_its_width() {
-        for skin in [Skin::Ten, Skin::Luna, Skin::Mac] {
+        for skin in [Skin::Ten, Skin::Luna, Skin::Mac, Skin::Phantom] {
             for view in ["list", "compact", "tiles", "grid"] {
                 for width in [60.0, 320.0, 900.0, 2400.0] {
                     let cells = cells(skin, view, 1.0, width);

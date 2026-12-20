@@ -617,6 +617,13 @@ pub fn template(key: &'static str, values: &[(&str, String)]) -> String {
 /// Words of the three native file managers (Windows 10, XP, macOS).
 fn shell_german(source: &'static str) -> &'static str {
     match source {
+        "Add current folder" => "Aktuellen Ordner hinzufügen",
+        "Bookmarks" => "Lesezeichen",
+        "Devices" => "Geräte",
+        "Remove current folder" => "Aktuellen Ordner entfernen",
+        "Remove from Bookmarks" => "Aus Lesezeichen entfernen",
+        "Search files" => "Dateien suchen",
+        "Terminal" => "Terminal",
         "archive" => "Archiv",
         "as Compact List" => "als kompakte Liste",
         "as Icons" => "als Symbole",
@@ -866,6 +873,10 @@ mod tests {
             ("File and Folder Tasks", "Datei- und Ordneraufgaben"),
             ("{free} free of {total}", "{free} frei von {total}"),
             ("{count} items", "{count} Elemente"),
+            ("Bookmarks", "Lesezeichen"),
+            ("Devices", "Geräte"),
+            ("Search files", "Dateien suchen"),
+            ("Add current folder", "Aktuellen Ordner hinzufügen"),
         ] {
             assert_eq!(translate(Language::German, english), german);
             assert_eq!(translate(Language::English, english), english);

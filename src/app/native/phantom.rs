@@ -1,0 +1,1344 @@
+//! Phantom: a noir-comic file manager. Black chrome with hard white strokes,
+//! red slanted banners and a bright white file area. Everything is painted
+//! from polygons and text; there are no bitmaps, and every control ends in the
+//! same commands the other shells use.
+
+use super::*;
+
+const TITLE: f32 = 36.0;
+const MENU: f32 = 28.0;
+const NAV: f32 = 50.0;
+const ACTIONS: f32 = 40.0;
+const STATUS: f32 = 28.0;
+/// Horizontal lean of every slanted shape.
+const SKEW: f32 = 8.0;
+const WHITE: Color32 = Color32::WHITE;
+const DISABLED_FILL: Color32 = rgb(0x2e2e33);
+const DISABLED_INK: Color32 = rgb(0x8a8a92);
+
+/// The row of the sidebar that shows the current folder. It is painted last,
+/// above the file area, because its banner reaches past the sidebar edge.
+#[derive(Clone, Debug)]
+pub(super) struct ActiveRow {
+    rect: Rect,
+    clip: Rect,
+    glyph: String,
+    label: String,
+}
+
+// --- Geometry (pure, tested) -------------------------------------------------
+
+/// Parallelogram leaning to the right: the top edge is shifted by `skew`.
+pub(super) fn slant(rect: Rect, skew: f32) -> [Pos2; 4] {
+    let skew = skew.clamp(0.0, rect.width() * 0.34);
+    [
+        pos2(rect.left() + skew, rect.top()),
+        pos2(rect.right(), rect.top()),
+        pos2(rect.right() - skew, rect.bottom()),
+        pos2(rect.left(), rect.bottom()),
+    ]
+}
+
+/// Five-point star: ten vertices, tips first, inner radius 0.42 of the outer.
+pub(super) fn star(center: Pos2, radius: f32) -> [Pos2; 10] {
+    std::array::from_fn(|index| {
+        let angle = (-90.0 + 36.0 * index as f32).to_radians();
+        let r = if index % 2 == 0 {
+            radius
+        } else {
+            radius * 0.42
+        };
+        center + vec2(angle.cos(), angle.sin()) * r
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Heading {
+    Left,
+    Right,
+    Up,
+}
+
+/// A chunky arrow as two convex parts (shaft and head) that overlap, so the
+/// pair can be outlined without a line across the joint.
+pub(super) fn arrow(rect: Rect, heading: Heading) -> [Vec<Pos2>; 2] {
+    let map = |points: &[(f32, f32)]| -> Vec<Pos2> {
+        points
+            .iter()
+            .map(|&(u, v)| match heading {
+                Heading::Right => pos2(
+                    rect.left() + u * rect.width(),
+                    rect.top() + v * rect.height(),
+                ),
+                Heading::Left => pos2(
+                    rect.left() + (1.0 - u) * rect.width(),
+                    rect.top() + v * rect.height(),
+                ),
+                Heading::Up => pos2(
+                    rect.left() + v * rect.width(),
+                    rect.top() + (1.0 - u) * rect.height(),
+                ),
+            })
+            .collect()
+    };
+    [
+        map(&[(0.0, 0.3), (0.58, 0.3), (0.58, 0.7), (0.0, 0.7)]),
+        map(&[(0.42, 0.0), (1.0, 0.5), (0.42, 1.0)]),
+    ]
+}
+
+/// Whether a closed polygon is convex (egui fills only convex shapes).
+#[cfg(test)]
+fn is_convex(points: &[Pos2]) -> bool {
+    let mut sign = 0.0_f32;
+    for index in 0..points.len() {
+        let (a, b, c) = (
+            points[index],
+            points[(index + 1) % points.len()],
+            points[(index + 2) % points.len()],
+        );
+        let cross = (b - a).x * (c - b).y - (b - a).y * (c - b).x;
+        if cross.abs() < 1e-4 {
+            continue;
+        }
+        if sign == 0.0 {
+            sign = cross.signum();
+        } else if cross.signum() != sign {
+            return false;
+        }
+    }
+    true
+}
+
+/// Outlined comic shape made of convex parts: all outlines first, then all
+/// fills, so the seams between parts stay clean.
+fn comic(painter: &Painter, parts: &[Vec<Pos2>], fill: Color32, outline: Color32, width: f32) {
+    for part in parts {
+        painter.add(egui::Shape::convex_polygon(
+            part.clone(),
+            Color32::TRANSPARENT,
+            Stroke::new(width * 2.0, outline),
+        ));
+    }
+    for part in parts {
+        painter.add(egui::Shape::convex_polygon(
+            part.clone(),
+            fill,
+            Stroke::NONE,
+        ));
+    }
+}
+
+fn paint_star(painter: &Painter, center: Pos2, radius: f32, color: Color32) {
+    let points = star(center, radius);
+    for tip in (0..10).step_by(2) {
+        painter.add(egui::Shape::convex_polygon(
+            vec![points[(tip + 9) % 10], points[tip], points[(tip + 1) % 10]],
+            color,
+            Stroke::NONE,
+        ));
+    }
+    painter.add(egui::Shape::convex_polygon(
+        vec![points[1], points[3], points[5], points[7], points[9]],
+        color,
+        Stroke::NONE,
+    ));
+}
+
+fn slanted(painter: &Painter, rect: Rect, skew: f32, fill: Color32, stroke: Stroke) {
+    painter.add(egui::Shape::convex_polygon(
+        slant(rect, skew).to_vec(),
+        fill,
+        stroke,
+    ));
+}
+
+/// Red ring around a slanted shape that has the keyboard focus.
+fn focus_ring(painter: &Painter, rect: Rect, skew: f32) {
+    slanted(
+        painter,
+        rect.expand(3.0),
+        skew,
+        Color32::TRANSPARENT,
+        Stroke::new(2.0, PH_RED_HOVER),
+    );
+}
+
+/// Text in capitals, as every heading, tab and button of Phantom is set.
+pub(super) fn caps(label: &str) -> String {
+    label.to_uppercase()
+}
+
+// --- File pictures -------------------------------------------------------------
+
+/// Comic picture of a folder or file inside `area`; `faded` for cut and
+/// hidden entries.
+pub(super) fn entry_icon(painter: &Painter, area: Rect, folder: bool, symlink: bool, faded: bool) {
+    let mut painter = painter.clone();
+    if faded {
+        painter.multiply_opacity(0.5);
+    }
+    let side = area.width().min(area.height());
+    let square = Rect::from_center_size(area.center(), vec2(side, side));
+    let at = |u: f32, v: f32| pos2(square.left() + u * side, square.top() + v * side);
+    let line = (side / 28.0).clamp(1.0, 2.0);
+    if folder {
+        let tab = vec![at(0.04, 0.2), at(0.38, 0.2), at(0.47, 0.34), at(0.04, 0.34)];
+        let back = vec![at(0.04, 0.3), at(0.96, 0.3), at(0.96, 0.86), at(0.04, 0.86)];
+        comic(&painter, &[tab, back], PH_RED, WHITE, line);
+        let front = vec![
+            at(0.04, 0.86),
+            at(0.15, 0.46),
+            at(0.98, 0.46),
+            at(0.87, 0.86),
+        ];
+        comic(&painter, &[front], PH_BLACK, WHITE, line);
+        if side >= 20.0 {
+            paint_star(&painter, at(0.54, 0.66), side * 0.12, WHITE);
+        }
+    } else {
+        let sheet = vec![
+            at(0.18, 0.06),
+            at(0.62, 0.06),
+            at(0.86, 0.3),
+            at(0.86, 0.94),
+            at(0.18, 0.94),
+        ];
+        comic(&painter, &[sheet], PH_BLACK, WHITE, line);
+        let fold = vec![at(0.62, 0.06), at(0.86, 0.3), at(0.62, 0.3)];
+        comic(&painter, &[fold], PH_RED, WHITE, line);
+        if side >= 20.0 {
+            for row in [0.5, 0.64, 0.78] {
+                painter.hline(
+                    at(0.3, row).x..=at(0.74, row).x,
+                    at(0.3, row).y,
+                    Stroke::new(line, WHITE),
+                );
+            }
+        }
+    }
+    if symlink {
+        let badge = vec![at(0.0, 1.0), at(0.34, 1.0), at(0.0, 0.62)];
+        comic(&painter, &[badge], PH_RED, WHITE, line);
+    }
+}
+
+/// Real thumbnails keep their pixels and get a black mat and a white frame.
+pub(super) fn framed_thumbnail(
+    painter: &Painter,
+    texture: egui::TextureId,
+    image: Rect,
+    faded: bool,
+) {
+    let tint = if faded {
+        Color32::from_white_alpha(128)
+    } else {
+        WHITE
+    };
+    painter.rect_filled(image.expand(3.0), 0.0, PH_BLACK);
+    painter.image(
+        texture,
+        image,
+        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+        tint,
+    );
+    painter.rect_stroke(
+        image.expand(3.0),
+        0.0,
+        Stroke::new(2.0, WHITE),
+        StrokeKind::Outside,
+    );
+}
+
+/// Red slanted banner behind the label of the selected entry.
+pub(super) fn selection_banner(painter: &Painter, rect: Rect) {
+    slanted(painter, rect, SKEW * 0.75, PH_RED, Stroke::NONE);
+}
+
+/// Hover mark of an entry: a thin slanted red outline.
+pub(super) fn hover_outline(painter: &Painter, rect: Rect) {
+    slanted(
+        painter,
+        rect,
+        SKEW * 0.75,
+        Color32::TRANSPARENT,
+        Stroke::new(2.0, PH_RED_HOVER),
+    );
+}
+
+// --- Window --------------------------------------------------------------------
+
+impl Explorer {
+    pub(super) fn phantom_shell(&mut self, ui: &mut Ui, look: &Look) {
+        let full = ui.ctx().content_rect();
+        self.native.phantom_active = None;
+        let bar = |id: &'static str, height: f32| {
+            egui::Panel::top(id)
+                .exact_size(height)
+                .show_separator_line(false)
+                .frame(egui::Frame::new().fill(PH_BLACK))
+        };
+        bar("ph_title", TITLE).show(ui, |ui| self.phantom_title(ui, look));
+        bar("ph_menu", MENU).show(ui, |ui| self.phantom_menu_bar(ui, look));
+        bar("ph_nav", NAV).show(ui, |ui| self.phantom_navigation(ui, look));
+        bar("ph_actions", ACTIONS).show(ui, |ui| self.phantom_actions(ui));
+        self.native_tabs(ui, look);
+        self.recovery_banner(ui);
+        self.transfer_strip(ui);
+        egui::Panel::bottom("ph_status")
+            .exact_size(STATUS)
+            .show_separator_line(false)
+            .frame(egui::Frame::new().fill(PH_BLACK))
+            .show(ui, |ui| self.phantom_status(ui, look));
+        if self.config.show_sidebar && full.width() > 560.0 {
+            egui::Panel::left("ph_sidebar")
+                .resizable(true)
+                .default_size(232.0)
+                .size_range(150.0..=420.0)
+                .show_separator_line(false)
+                .frame(egui::Frame::new().fill(PH_BLACK))
+                .show(ui, |ui| self.phantom_sidebar(ui, look));
+        }
+        self.preview_panel(ui);
+        self.native_main(ui, look);
+        self.phantom_active_row(ui);
+        if !ui.input(maximized) {
+            let painter = ui.ctx().layer_painter(egui::LayerId::new(
+                egui::Order::Background,
+                egui::Id::unique("ph_frame"),
+            ));
+            painter.rect_stroke(full, 0.0, Stroke::new(2.0, PH_BLACK), StrokeKind::Inside);
+            painter.rect_stroke(
+                full.shrink(2.0),
+                0.0,
+                Stroke::new(3.0, WHITE),
+                StrokeKind::Inside,
+            );
+        }
+    }
+
+    /// The banner of the active sidebar row, above everything of the page.
+    fn phantom_active_row(&mut self, ui: &Ui) {
+        let Some(row) = self.native.phantom_active.take() else {
+            return;
+        };
+        let painter = ui
+            .ctx()
+            .layer_painter(egui::LayerId::new(
+                egui::Order::Background,
+                egui::Id::unique("ph_active_row"),
+            ))
+            .with_clip_rect(row.clip);
+        let banner = Rect::from_min_max(
+            pos2(row.rect.left() - 2.0, row.rect.top()),
+            pos2(row.rect.right() + 24.0, row.rect.bottom()),
+        );
+        slanted(&painter, banner, SKEW, PH_RED, Stroke::new(2.0, WHITE));
+        let middle = banner.center().y;
+        shell_art::paint(
+            &painter,
+            &row.glyph,
+            Rect::from_center_size(pos2(banner.left() + 24.0, middle), vec2(16.0, 16.0)),
+            WHITE,
+        );
+        text(
+            &painter,
+            pos2(banner.left() + 40.0, middle),
+            Align2::LEFT_CENTER,
+            &row.label,
+            FontId::new(12.5, bold_family()),
+            WHITE,
+            banner.width() - 40.0 - 36.0,
+        );
+        paint_star(&painter, pos2(banner.right() - 18.0, middle), 8.0, WHITE);
+    }
+
+    // --- Title and menu bar ---
+
+    fn phantom_title(&mut self, ui: &mut Ui, look: &Look) {
+        let rect = ui.max_rect().shrink2(vec2(6.0, 0.0));
+        self.title_area(ui, look, rect, "title");
+        let painter = ui.painter().clone();
+        let middle = rect.center().y;
+        let large = ui.input(maximized);
+        let mut right = rect.right() - 8.0;
+        for (index, (name, command)) in [
+            (i18n::tr("Close"), WindowCommand::Close),
+            (
+                if large {
+                    i18n::tr("Restore")
+                } else {
+                    i18n::tr("Maximize")
+                },
+                WindowCommand::Maximize,
+            ),
+            (i18n::tr("Minimize"), WindowCommand::Minimize),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let area = Rect::from_min_size(pos2(right - 32.0, middle - 12.0), vec2(32.0, 24.0));
+            right -= 38.0;
+            let response = hot(ui, area, ("window", index), name, true).on_hover_text(name);
+            let fill = if response.hovered() {
+                PH_RED_HOVER
+            } else if command == WindowCommand::Close {
+                PH_RED
+            } else {
+                PH_BLACK
+            };
+            painter.rect_filled(area, 0.0, fill);
+            painter.rect_stroke(area, 0.0, Stroke::new(2.0, WHITE), StrokeKind::Inside);
+            if response.has_focus() {
+                painter.rect_stroke(
+                    area.expand(3.0),
+                    0.0,
+                    Stroke::new(2.0, PH_RED_HOVER),
+                    StrokeKind::Inside,
+                );
+            }
+            let ink = Stroke::new(2.0, WHITE);
+            let center = area.center();
+            match command {
+                WindowCommand::Minimize => {
+                    painter.hline(center.x - 6.0..=center.x + 6.0, center.y + 4.0, ink);
+                }
+                WindowCommand::Maximize => {
+                    painter.rect_stroke(
+                        Rect::from_center_size(center, vec2(12.0, 10.0)),
+                        0.0,
+                        ink,
+                        StrokeKind::Middle,
+                    );
+                }
+                WindowCommand::Close => {
+                    for side in [-1.0, 1.0] {
+                        painter.line_segment(
+                            [
+                                center + vec2(-5.0, -5.0 * side),
+                                center + vec2(5.0, 5.0 * side),
+                            ],
+                            ink,
+                        );
+                    }
+                }
+            }
+            if pressed(ui, &response) {
+                self.window_command(ui.ctx(), command);
+            }
+        }
+        let font = FontId::new(15.0, bold_family());
+        let mut x = rect.left() + 8.0;
+        let name = text(
+            &painter,
+            pos2(x, middle),
+            Align2::LEFT_CENTER,
+            "RICEFIELD",
+            font.clone(),
+            WHITE,
+            (right - x - 40.0).max(0.0),
+        );
+        x = name.right() + 12.0;
+        let folder = caps(&self.current_title(look));
+        let room = right - x - 8.0;
+        if room > 60.0 {
+            let inner = room - SKEW * 2.0 - 20.0;
+            let wide = text_width(&painter, &folder, font.clone()).min(inner.max(0.0));
+            let tag =
+                Rect::from_min_size(pos2(x, middle - 13.0), vec2(wide + SKEW * 2.0 + 20.0, 26.0));
+            slanted(&painter, tag, SKEW, PH_RED, Stroke::new(2.0, WHITE));
+            text(
+                &painter,
+                tag.center(),
+                Align2::CENTER_CENTER,
+                &folder,
+                font,
+                WHITE,
+                wide,
+            );
+        }
+    }
+
+    fn phantom_menu_bar(&mut self, ui: &mut Ui, look: &Look) {
+        let rect = ui.max_rect().shrink2(vec2(8.0, 0.0));
+        let painter = ui.painter().clone();
+        let font = FontId::new(11.5, bold_family());
+        let mut x = rect.left();
+        for (index, title) in [
+            i18n::tr("File"),
+            i18n::tr("Edit"),
+            i18n::tr("View"),
+            i18n::tr("Go"),
+            i18n::tr("Bookmarks"),
+            i18n::tr("Tools"),
+            i18n::tr("Help"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let label = caps(title);
+            let width = text_width(&painter, &label, font.clone()) + 26.0;
+            if x + width > rect.right() {
+                break;
+            }
+            let area =
+                Rect::from_min_size(pos2(x, rect.top() + 2.0), vec2(width, rect.height() - 4.0));
+            x += width + 2.0;
+            let response = hot(ui, area, ("menu", index), title, true);
+            let open = Popup::is_id_open(ui.ctx(), Popup::default_response_id(&response));
+            if response.hovered() || open || response.has_focus() {
+                slanted(&painter, area, 6.0, PH_RED, Stroke::NONE);
+            }
+            if response.has_focus() {
+                focus_ring(&painter, area, 6.0);
+            }
+            text(
+                &painter,
+                area.center(),
+                Align2::CENTER_CENTER,
+                &label,
+                font.clone(),
+                WHITE,
+                width - 8.0,
+            );
+            drop_menu(look, &response, |ui| match index {
+                0 => self.phantom_file_menu(ui, look),
+                1 => self.phantom_edit_menu(ui, look),
+                2 => self.phantom_view_menu(ui, look),
+                3 => self.phantom_go_menu(ui, look),
+                4 => self.phantom_bookmarks_menu(ui, look),
+                5 => self.more_items(ui, look, None),
+                _ => self.phantom_help_menu(ui, look),
+            });
+        }
+    }
+
+    fn phantom_file_menu(&mut self, ui: &mut Ui, look: &Look) {
+        ui.set_min_width(240.0);
+        let folder = self.in_folder();
+        if menu_item(
+            ui,
+            look,
+            None,
+            i18n::tr("New Folder"),
+            "Ctrl+Shift+N",
+            folder,
+        ) {
+            self.create_folder(menus::new_folder_name(Skin::Phantom));
+        }
+        if menu_item(ui, look, None, i18n::tr("New Window"), "Ctrl+N", true) {
+            self.spawn_window();
+        }
+        if menu_item(ui, look, None, i18n::tr("New Tab"), "Ctrl+T", true) {
+            self.tab_command(TabCommand::New);
+        }
+        if menu_item(ui, look, None, i18n::tr("Open terminal here"), "F4", folder) {
+            self.open_terminal_for(self.current().path.clone());
+        }
+        menu_line(ui, look);
+        let chosen = !self.current().selected.is_empty();
+        if menu_item(ui, look, None, i18n::tr("Open"), "", chosen) {
+            self.open_selected();
+        }
+        if menu_item(ui, look, None, i18n::tr("Properties"), "", chosen || folder) {
+            self.show_properties();
+        }
+        menu_line(ui, look);
+        if menu_item(ui, look, None, i18n::tr("Close"), "Alt+F4", true) {
+            self.window_command(ui.ctx(), WindowCommand::Close);
+        }
+    }
+
+    fn phantom_edit_menu(&mut self, ui: &mut Ui, look: &Look) {
+        ui.set_min_width(240.0);
+        let chosen = !self.current().selected.is_empty();
+        let folder = self.in_folder();
+        let can_undo = self.latest_undo().is_some() && !self.busy;
+        if menu_item(ui, look, None, i18n::tr("Undo"), "Ctrl+Z", can_undo) {
+            self.undo_latest();
+        }
+        menu_line(ui, look);
+        if menu_item(ui, look, None, i18n::tr("Cut"), "Ctrl+X", chosen) {
+            self.copy_selection(true);
+        }
+        if menu_item(ui, look, None, copy_label(), "Ctrl+C", chosen) {
+            self.copy_selection(false);
+        }
+        if menu_item(ui, look, None, i18n::tr("Paste"), "Ctrl+V", folder) {
+            self.paste();
+        }
+        menu_line(ui, look);
+        if menu_item(ui, look, None, i18n::tr("Rename"), "F2", chosen) {
+            self.rename_selected();
+        }
+        if menu_item(ui, look, None, i18n::tr("Select all"), "Ctrl+A", folder) {
+            self.select_everything();
+        }
+        if menu_item(ui, look, None, i18n::tr("Move to Trash"), "Del", chosen) {
+            self.ask_trash();
+        }
+    }
+
+    fn phantom_view_menu(&mut self, ui: &mut Ui, look: &Look) {
+        ui.set_min_width(240.0);
+        self.view_menu(ui, look);
+        menu_line(ui, look);
+        menu_sub(ui, look, None, i18n::tr("Sort by"), |ui| {
+            self.sort_menu(ui, look)
+        });
+        menu_line(ui, look);
+        if menu_check(
+            ui,
+            look,
+            self.config.show_hidden,
+            i18n::tr("Show hidden files"),
+        ) {
+            self.toggle_hidden();
+        }
+        if menu_check(ui, look, self.config.show_sidebar, i18n::tr("Show Sidebar")) {
+            self.config.show_sidebar = !self.config.show_sidebar;
+            self.dirty_config = true;
+        }
+    }
+
+    fn phantom_go_menu(&mut self, ui: &mut Ui, look: &Look) {
+        ui.set_min_width(240.0);
+        let (back, forward) = (
+            !self.current().back.is_empty(),
+            !self.current().forward.is_empty(),
+        );
+        let up = self.can_go_up();
+        if menu_item(ui, look, None, i18n::tr("Back"), "Alt+Left", back) {
+            self.history(true);
+        }
+        if menu_item(ui, look, None, i18n::tr("Forward"), "Alt+Right", forward) {
+            self.history(false);
+        }
+        if menu_item(ui, look, None, i18n::tr("Up"), "Alt+Up", up) {
+            self.parent();
+        }
+        menu_line(ui, look);
+        if menu_item(ui, look, None, i18n::tr("Home"), "Alt+Home", true) {
+            self.navigate(config::home());
+        }
+        if menu_item(ui, look, None, i18n::tr("Computer"), "", true) {
+            self.navigate(PathBuf::from(COMPUTER));
+        }
+        if menu_item(ui, look, None, i18n::tr("Network"), "", true) {
+            self.open_discovery();
+        }
+        menu_line(ui, look);
+        if menu_item(ui, look, None, i18n::tr("Refresh"), "F5", true) {
+            self.refresh_drives();
+            if self.current().remote_uri.is_some() || self.in_folder() {
+                self.scan(self.active);
+            }
+        }
+    }
+
+    fn phantom_bookmarks_menu(&mut self, ui: &mut Ui, look: &Look) {
+        ui.set_min_width(240.0);
+        let local = self.current().remote_uri.is_none() && !is_computer(&self.current().path);
+        let kept = self.config.bookmarks.contains(&self.current().path);
+        let label = if kept {
+            i18n::tr("Remove current folder")
+        } else {
+            i18n::tr("Add current folder")
+        };
+        if menu_item(ui, look, None, label, "", local) {
+            self.toggle_bookmark();
+        }
+        if !self.config.bookmarks.is_empty() {
+            menu_line(ui, look);
+        }
+        for path in self.config.bookmarks.clone() {
+            let name = self.folder_title(look, &path);
+            if menu_item(ui, look, None, &name, "", true) {
+                self.navigate(path);
+            }
+        }
+    }
+
+    fn phantom_help_menu(&mut self, ui: &mut Ui, look: &Look) {
+        ui.set_min_width(220.0);
+        if menu_item(ui, look, None, i18n::tr("Keyboard shortcuts"), "F1", true) {
+            self.dialog = Some(Dialog::Shortcuts {
+                filter: String::new(),
+            });
+        }
+    }
+
+    fn can_go_up(&self) -> bool {
+        !is_computer(&self.current().path) || self.current().remote_uri.is_some()
+    }
+
+    // --- Navigation row ---
+
+    fn phantom_navigation(&mut self, ui: &mut Ui, look: &Look) {
+        let rect = ui.max_rect();
+        let middle = rect.center().y;
+        let painter = ui.painter().clone();
+        let (back, forward, up) = (
+            !self.current().back.is_empty(),
+            !self.current().forward.is_empty(),
+            self.can_go_up(),
+        );
+        let mut x = rect.left() + 14.0;
+        for (heading, name, enabled) in [
+            (Heading::Left, i18n::tr("Back"), back),
+            (Heading::Right, i18n::tr("Forward"), forward),
+            (Heading::Up, i18n::tr("Up"), up),
+        ] {
+            let area = Rect::from_min_size(pos2(x, middle - 17.0), vec2(46.0, 34.0));
+            x += 54.0;
+            let response = hot(ui, area, ("arrow", name), name, enabled).on_hover_text(name);
+            let fill = if !enabled {
+                DISABLED_FILL
+            } else if response.hovered() {
+                PH_RED_HOVER
+            } else {
+                PH_RED
+            };
+            if response.has_focus() {
+                comic(
+                    &painter,
+                    &arrow(area.expand(3.0), heading),
+                    Color32::TRANSPARENT,
+                    PH_RED_HOVER,
+                    2.0,
+                );
+            }
+            comic(&painter, &arrow(area, heading), fill, WHITE, 2.0);
+            if pressed(ui, &response) {
+                match heading {
+                    Heading::Left => self.history(true),
+                    Heading::Right => self.history(false),
+                    Heading::Up => self.parent(),
+                }
+            }
+            if heading != Heading::Up {
+                context_menu(look, &response, |ui| self.history_menu(ui, look));
+            }
+        }
+        x += 6.0;
+        let search_width = (rect.width() * 0.26).clamp(150.0, 300.0);
+        let search = Rect::from_min_max(
+            pos2(rect.right() - 14.0 - search_width, middle - 16.0),
+            pos2(rect.right() - 14.0, middle + 16.0),
+        );
+        let address = Rect::from_min_max(
+            pos2(x, middle - 16.0),
+            pos2((search.left() - 16.0).max(x + 60.0), middle + 16.0),
+        );
+        self.phantom_address(ui, look, address);
+        self.phantom_search(ui, look, search);
+    }
+
+    fn phantom_address(&mut self, ui: &mut Ui, look: &Look, rect: Rect) {
+        let painter = ui.painter().clone();
+        slanted(&painter, rect, SKEW, WHITE, Stroke::NONE);
+        // A red underline gives the white bar the weight of the mockup.
+        painter.hline(
+            rect.left() + 2.0..=rect.right() - SKEW - 2.0,
+            rect.bottom() - 1.0,
+            Stroke::new(2.0, PH_RED),
+        );
+        let inside = Rect::from_min_max(
+            pos2(rect.left() + SKEW + 6.0, rect.top()),
+            pos2(rect.right() - SKEW - 6.0, rect.bottom() - 2.0),
+        );
+        if self.breadcrumb_edit_address || self.focus_address {
+            self.breadcrumb_edit_address = true;
+            self.address_edit(ui, look, inside);
+            return;
+        }
+        let ground = ui.interact(inside, ui.scope_id().with("address ground"), Sense::click());
+        if ground.clicked() {
+            self.breadcrumb_edit_address = true;
+            self.focus_address = true;
+        }
+        let crumbs = self.crumbs(look);
+        let font = FontId::new(12.5, bold_family());
+        let arrow_width = 18.0;
+        let labels: Vec<String> = crumbs.iter().map(|(label, _)| caps(label)).collect();
+        let widths: Vec<f32> = labels
+            .iter()
+            .map(|label| text_width(ui.painter(), label, font.clone()).min(220.0) + 10.0)
+            .collect();
+        let mut first = 0;
+        while first + 1 < crumbs.len()
+            && widths[first..]
+                .iter()
+                .map(|width| width + arrow_width)
+                .sum::<f32>()
+                > inside.width() - 16.0
+        {
+            first += 1;
+        }
+        let mut x = inside.left();
+        if first > 0 {
+            text(
+                ui.painter(),
+                pos2(x, inside.center().y),
+                Align2::LEFT_CENTER,
+                "…",
+                font.clone(),
+                PH_BLACK,
+                12.0,
+            );
+            x += 16.0;
+        }
+        for (index, (_, target)) in crumbs.iter().enumerate().skip(first) {
+            let area = Rect::from_min_size(
+                pos2(x, inside.top()),
+                vec2(widths[index].min(inside.right() - x), inside.height()),
+            );
+            if area.width() < 14.0 {
+                break;
+            }
+            let response = hot(ui, area, ("crumb", index), &crumbs[index].0, true);
+            let last = index + 1 == crumbs.len();
+            let ink = if response.hovered() || response.has_focus() {
+                PH_RED
+            } else {
+                PH_BLACK
+            };
+            text(
+                ui.painter(),
+                pos2(area.left() + 4.0, area.center().y),
+                Align2::LEFT_CENTER,
+                &labels[index],
+                font.clone(),
+                ink,
+                area.width() - 6.0,
+            );
+            if response.has_focus() {
+                ui.painter().rect_stroke(
+                    area.shrink2(vec2(0.0, 3.0)),
+                    0.0,
+                    Stroke::new(2.0, PH_RED),
+                    StrokeKind::Inside,
+                );
+            }
+            if pressed(ui, &response) {
+                self.go(target);
+            }
+            if self.drop_targets_active
+                && let Target::Local(path) = target
+                && !is_computer(path)
+            {
+                self.drop_areas.push(DropArea {
+                    tab_id: self.current().id,
+                    destination: path.clone(),
+                    rect: area,
+                    folder: true,
+                });
+            }
+            x = area.right();
+            if !last && x + arrow_width < inside.right() {
+                let chevron =
+                    Rect::from_min_size(pos2(x, inside.top()), vec2(arrow_width, inside.height()));
+                let menu = hot(
+                    ui,
+                    chevron,
+                    ("crumb arrow", index),
+                    i18n::tr("Locations"),
+                    matches!(target, Target::Local(_)),
+                );
+                if menu.clicked() {
+                    self.native.crumb_list = None;
+                }
+                let c = chevron.center();
+                ui.painter().add(egui::Shape::convex_polygon(
+                    vec![
+                        c + vec2(-3.0, -6.0),
+                        c + vec2(4.0, 0.0),
+                        c + vec2(-3.0, 6.0),
+                    ],
+                    if menu.hovered() { PH_RED_HOVER } else { PH_RED },
+                    Stroke::NONE,
+                ));
+                drop_menu(look, &menu, |ui| self.crumb_menu(ui, look, target));
+                x = chevron.right();
+            }
+        }
+    }
+
+    fn phantom_search(&mut self, ui: &mut Ui, look: &Look, rect: Rect) {
+        let painter = ui.painter().clone();
+        slanted(&painter, rect, SKEW, WHITE, Stroke::NONE);
+        let searching = !self.current().query.is_empty();
+        let close = Rect::from_center_size(
+            pos2(rect.right() - SKEW - 10.0, rect.center().y),
+            vec2(20.0, 20.0),
+        );
+        let field = Rect::from_min_max(
+            pos2(rect.left() + SKEW + 8.0, rect.top() + 2.0),
+            pos2(close.left() - 2.0, rect.bottom() - 2.0),
+        );
+        let hint = caps(i18n::tr("Search files"));
+        // The hint sits on white: egui takes its colour from the weak text colour.
+        let search = ui
+            .scope(|ui| {
+                ui.visuals_mut().weak_text_color = Some(PH_MUTED_ON_WHITE);
+                self.search_edit(ui, look, field, hint)
+            })
+            .inner;
+        if search.has_focus() {
+            slanted(
+                &painter,
+                rect,
+                SKEW,
+                Color32::TRANSPARENT,
+                Stroke::new(2.0, PH_RED),
+            );
+        }
+        if searching {
+            let clear = hot(ui, close, "clear search", i18n::tr("Clear"), true)
+                .on_hover_text(i18n::tr("Clear"));
+            let ink = if clear.hovered() { PH_RED } else { PH_BLACK };
+            let c = close.center();
+            for side in [-1.0, 1.0] {
+                painter.line_segment(
+                    [c + vec2(-4.0, -4.0 * side), c + vec2(4.0, 4.0 * side)],
+                    Stroke::new(2.0, ink),
+                );
+            }
+            if pressed(ui, &clear) {
+                self.clear_query();
+                search.request_focus();
+            }
+        } else {
+            shell_art::paint(&painter, "glyph/search", close.shrink(2.0), PH_BLACK);
+        }
+    }
+
+    // --- Action buttons ---
+
+    fn phantom_actions(&mut self, ui: &mut Ui) {
+        let rect = ui.max_rect();
+        let middle = rect.center().y;
+        let painter = ui.painter().clone();
+        let folder = self.in_folder();
+        let chosen = !self.current().selected.is_empty();
+        let details = self.config.view == "list";
+        let view_label = if details {
+            i18n::tr("Icons")
+        } else {
+            i18n::tr("Details")
+        };
+        let buttons: [(&str, &str, bool); 5] = [
+            ("new", i18n::tr("New Folder"), folder),
+            ("view", view_label, true),
+            ("terminal", i18n::tr("Terminal"), folder),
+            ("properties", i18n::tr("Properties"), chosen || folder),
+            ("trash", i18n::tr("Move to Trash"), chosen),
+        ];
+        let font = FontId::new(11.5, bold_family());
+        let wanted: Vec<f32> = buttons
+            .iter()
+            .map(|(_, label, _)| {
+                text_width(&painter, &caps(label), font.clone()) + SKEW * 2.0 + 22.0
+            })
+            .collect();
+        let gap = 8.0;
+        let room = rect.width() - 28.0 - gap * (buttons.len() - 1) as f32;
+        let total: f32 = wanted.iter().sum();
+        let scale = (room / total).min(1.0);
+        let mut x = rect.left() + 14.0;
+        for (index, (id, label, enabled)) in buttons.into_iter().enumerate() {
+            let width = (wanted[index] * scale).floor();
+            let area = Rect::from_min_size(pos2(x, middle - 14.0), vec2(width, 28.0));
+            x += width + gap;
+            let response = hot(ui, area, ("action", id), label, enabled).on_hover_text(label);
+            let (fill, line, ink) = if !enabled {
+                (PH_BLACK, DISABLED_INK, DISABLED_INK)
+            } else if response.hovered() || response.is_pointer_button_down_on() {
+                (PH_RED_HOVER, WHITE, WHITE)
+            } else {
+                (PH_BLACK, WHITE, WHITE)
+            };
+            slanted(&painter, area, 6.0, fill, Stroke::new(2.0, line));
+            if response.has_focus() {
+                focus_ring(&painter, area, 6.0);
+            }
+            text(
+                &painter,
+                area.center(),
+                Align2::CENTER_CENTER,
+                &caps(label),
+                font.clone(),
+                ink,
+                width - 20.0,
+            );
+            if pressed(ui, &response) {
+                match id {
+                    "new" => self.create_folder(menus::new_folder_name(Skin::Phantom)),
+                    "view" => self.set_view(if details { "grid" } else { "list" }),
+                    "terminal" => self.open_terminal_for(self.current().path.clone()),
+                    "properties" => self.show_properties(),
+                    _ => self.ask_trash(),
+                }
+            }
+        }
+    }
+
+    // --- Sidebar ---
+
+    fn phantom_heading(&self, ui: &mut Ui, title: &str) {
+        let (slot, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
+        let bar = Rect::from_min_max(
+            pos2(slot.left() + 6.0, slot.top() + 4.0),
+            pos2(slot.right() - 14.0, slot.bottom() - 4.0),
+        );
+        slanted(ui.painter(), bar, SKEW, PH_RED, Stroke::NONE);
+        text(
+            ui.painter(),
+            pos2(bar.left() + SKEW + 8.0, bar.center().y),
+            Align2::LEFT_CENTER,
+            &caps(title),
+            FontId::new(11.5, bold_family()),
+            WHITE,
+            bar.width() - SKEW * 2.0 - 16.0,
+        );
+    }
+
+    fn phantom_row(
+        &mut self,
+        ui: &mut Ui,
+        glyph: &str,
+        label: &str,
+        selected: bool,
+        opacity: f32,
+    ) -> Response {
+        let (slot, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
+        let rect = Rect::from_min_max(
+            pos2(slot.left() + 4.0, slot.top() + 1.0),
+            pos2(slot.right() - 14.0, slot.bottom() - 1.0),
+        );
+        let response = hot(ui, rect, ("side", glyph, label), label, true);
+        let painter = ui.painter().clone();
+        if selected {
+            let clip = ui.clip_rect();
+            self.native.phantom_active = Some(ActiveRow {
+                rect,
+                clip: Rect::from_min_max(clip.min, pos2(clip.max.x + 16.0, clip.max.y)),
+                glyph: glyph.to_owned(),
+                label: label.to_owned(),
+            });
+            return response;
+        }
+        if response.hovered() {
+            slanted(
+                &painter,
+                rect,
+                SKEW,
+                Color32::TRANSPARENT,
+                Stroke::new(2.0, PH_RED_HOVER),
+            );
+        }
+        if response.has_focus() {
+            focus_ring(&painter, rect, SKEW);
+        }
+        shell_art::paint(
+            &painter,
+            glyph,
+            Rect::from_center_size(pos2(rect.left() + 24.0, rect.center().y), vec2(16.0, 16.0)),
+            Color32::from_white_alpha((255.0 * opacity) as u8),
+        );
+        text(
+            &painter,
+            pos2(rect.left() + 40.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            label,
+            FontId::new(12.5, bold_family()),
+            WHITE.gamma_multiply(opacity),
+            rect.width() - 40.0 - SKEW,
+        );
+        response
+    }
+
+    fn phantom_sidebar(&mut self, ui: &mut Ui, look: &Look) {
+        // A floating bar takes no room from the rows and the white rule.
+        ui.style_mut().spacing.scroll = egui::style::ScrollStyle::floating();
+        ui.style_mut().spacing.scroll.bar_width = 6.0;
+        let edge = ui.max_rect();
+        // The frame only covers what the rows use; fill the whole column.
+        ui.painter().rect_filled(edge, 0.0, PH_BLACK);
+        // White rule with a black one beside it, so it reads against the white canvas.
+        ui.painter().rect_filled(
+            Rect::from_min_max(pos2(edge.right() - 6.0, edge.top()), edge.max),
+            0.0,
+            WHITE,
+        );
+        ui.painter().rect_filled(
+            Rect::from_min_max(pos2(edge.right() - 3.0, edge.top()), edge.max),
+            0.0,
+            PH_BLACK,
+        );
+        let here = match &self.current().remote_uri {
+            Some(_) => None,
+            None => Some(self.current().path.clone()),
+        };
+        egui::ScrollArea::vertical()
+            .id_salt("ph_sidebar")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
+                ui.add_space(8.0);
+                self.phantom_heading(ui, i18n::tr("Places"));
+                let mut taken = false;
+                for label in [
+                    "Home",
+                    "Desktop",
+                    "Documents",
+                    "Downloads",
+                    "Pictures",
+                    "Music",
+                    "Videos",
+                ] {
+                    let Some(path) = self.place(label) else {
+                        continue;
+                    };
+                    let glyph = match label {
+                        "Home" => "glyph/home",
+                        "Desktop" => "glyph/desktop",
+                        "Documents" => "glyph/documents",
+                        "Downloads" => "glyph/downloads",
+                        "Pictures" => "glyph/pictures",
+                        "Music" => "glyph/music",
+                        _ => "glyph/video",
+                    };
+                    let name = if label == "Home" {
+                        self.folder_title(look, &path)
+                    } else {
+                        i18n::tr(label).to_owned()
+                    };
+                    let selected = here.as_ref() == Some(&path);
+                    taken |= selected;
+                    let response = self.phantom_row(ui, glyph, &name, selected, 1.0);
+                    self.native_place(ui, look, &response, &path);
+                }
+                for path in self.config.bookmarks.clone() {
+                    let selected = !taken && here.as_ref() == Some(&path);
+                    taken |= selected;
+                    let name = self.folder_title(look, &path);
+                    let opacity = self.place_opacity(&path);
+                    let response = self.phantom_row(ui, "glyph/folder", &name, selected, opacity);
+                    self.native_place(ui, look, &response, &path);
+                }
+                ui.add_space(10.0);
+                self.phantom_heading(ui, i18n::tr("Devices"));
+                let computer = PathBuf::from(COMPUTER);
+                let at_computer = here.as_deref().is_some_and(is_computer);
+                let response =
+                    self.phantom_row(ui, "glyph/computer", i18n::tr("Computer"), at_computer, 1.0);
+                self.native_place(ui, look, &response, &computer);
+                for drive in self.drives() {
+                    let selected = !taken && here.as_ref() == Some(&drive.path);
+                    let opacity = if drive.reachable { 1.0 } else { 0.45 };
+                    let response =
+                        self.phantom_row(ui, drive.glyph(), &drive.title, selected, opacity);
+                    if drive.can_eject() {
+                        let eject = Rect::from_center_size(
+                            pos2(response.rect.right() - 12.0, response.rect.center().y),
+                            vec2(18.0, 18.0),
+                        );
+                        let name = format!("{} {}", i18n::tr("Eject"), drive.title);
+                        let button = hot(ui, eject, ("eject", &drive.title), &name, true)
+                            .on_hover_text(&name);
+                        shell_art::paint(
+                            ui.painter(),
+                            "glyph/eject",
+                            eject.shrink(3.0),
+                            if button.hovered() {
+                                PH_RED_HOVER
+                            } else {
+                                WHITE
+                            },
+                        );
+                        if button.clicked() {
+                            self.eject_drive(&drive);
+                        }
+                    }
+                    if pressed(ui, &response) {
+                        self.open_drive(&drive);
+                    }
+                    context_menu(look, &response, |ui| self.any_drive_menu(ui, look, &drive));
+                }
+                let response =
+                    self.phantom_row(ui, "glyph/network", i18n::tr("Network"), false, 1.0);
+                if pressed(ui, &response) {
+                    self.open_discovery();
+                }
+                context_menu(look, &response, |ui| self.network_menu(ui, look));
+                ui.add_space(10.0);
+            });
+    }
+
+    // --- Status line ---
+
+    fn phantom_status(&mut self, ui: &mut Ui, look: &Look) {
+        let rect = ui.max_rect();
+        let middle = rect.center().y;
+        let painter = ui.painter().clone();
+        let font = FontId::new(11.5, bold_family());
+        let mut parts: Vec<String> = Vec::new();
+        let (all, chosen) = self.counts(look);
+        parts.push(caps(&all));
+        let tab = self.current();
+        if tab.remote_uri.is_none()
+            && !is_computer(&tab.path)
+            && let Some(free) = tab.free_space
+        {
+            parts.push(caps(&format!(
+                "{}: {}",
+                i18n::tr("Free space"),
+                filesystem::human_size(free)
+            )));
+        }
+        if let Some(chosen) = chosen {
+            parts.push(caps(&chosen));
+        }
+        let mut x = rect.left() + 16.0;
+        let limit = rect.right() - 16.0;
+        for (index, part) in parts.iter().enumerate() {
+            if index > 0 {
+                let mark = text(
+                    &painter,
+                    pos2(x, middle),
+                    Align2::LEFT_CENTER,
+                    "//",
+                    FontId::new(14.0, bold_family()),
+                    PH_RED_HOVER,
+                    30.0,
+                );
+                x = mark.right() + 10.0;
+            }
+            let shown = text(
+                &painter,
+                pos2(x, middle),
+                Align2::LEFT_CENTER,
+                part,
+                font.clone(),
+                WHITE,
+                (limit - x).max(0.0),
+            );
+            x = shown.right() + 10.0;
+            if x >= limit {
+                return;
+            }
+        }
+        if let Some((message, error)) = self.activity() {
+            let width = (limit - x - 12.0).max(0.0);
+            if width < 40.0 {
+                return;
+            }
+            let label = caps(&message);
+            let wide = text_width(&painter, &label, font.clone()).min(width - SKEW * 2.0 - 12.0);
+            let tag = Rect::from_min_size(
+                pos2(x + 4.0, middle - 10.0),
+                vec2(wide + SKEW * 2.0 + 12.0, 20.0),
+            );
+            if error {
+                slanted(&painter, tag, SKEW * 0.6, PH_RED, Stroke::new(2.0, WHITE));
+            }
+            text(
+                &painter,
+                tag.center(),
+                Align2::CENTER_CENTER,
+                &label,
+                font,
+                WHITE,
+                wide,
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slanted_bars_lean_right_and_stay_convex() {
+        let rect = Rect::from_min_size(pos2(10.0, 20.0), vec2(120.0, 30.0));
+        let points = slant(rect, SKEW);
+        assert_eq!(points[0], pos2(18.0, 20.0));
+        assert_eq!(points[2], pos2(122.0, 50.0));
+        assert!(is_convex(&points));
+        // A very narrow bar never folds over itself.
+        let tiny = slant(Rect::from_min_size(pos2(0.0, 0.0), vec2(6.0, 10.0)), 40.0);
+        assert!(tiny[0].x < tiny[1].x);
+        assert!(is_convex(&tiny));
+    }
+
+    #[test]
+    fn star_has_ten_vertices_alternating_between_tips_and_notches() {
+        let center = pos2(50.0, 50.0);
+        let points = star(center, 10.0);
+        assert_eq!(points.len(), 10);
+        for (index, point) in points.iter().enumerate() {
+            let distance = (*point - center).length();
+            let expected = if index % 2 == 0 { 10.0 } else { 4.2 };
+            assert!((distance - expected).abs() < 0.01, "{index}: {distance}");
+        }
+        // The first tip points straight up.
+        assert!((points[0].x - 50.0).abs() < 0.01 && points[0].y < 50.0);
+        // The inner pentagon is convex; the star as a whole is not.
+        let inner: Vec<Pos2> = points.iter().skip(1).step_by(2).copied().collect();
+        assert!(is_convex(&inner));
+        assert!(!is_convex(&points));
+    }
+
+    #[test]
+    fn arrows_are_two_convex_parts_that_overlap_inside_the_rect() {
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(46.0, 34.0));
+        for heading in [Heading::Left, Heading::Right, Heading::Up] {
+            let [shaft, head] = arrow(rect, heading);
+            assert!(is_convex(&shaft) && is_convex(&head), "{heading:?}");
+            for point in shaft.iter().chain(&head) {
+                assert!(rect.expand(0.01).contains(*point), "{heading:?} {point:?}");
+            }
+            let bounds = |part: &[Pos2]| Rect::from_points(part);
+            assert!(bounds(&shaft).intersects(bounds(&head)), "{heading:?}");
+        }
+        // The tip of the right arrow touches the right edge, the left one the left edge.
+        assert_eq!(arrow(rect, Heading::Right)[1][1].x, rect.right());
+        assert_eq!(arrow(rect, Heading::Left)[1][1].x, rect.left());
+        assert_eq!(arrow(rect, Heading::Up)[1][1].y, rect.top());
+    }
+
+    #[test]
+    fn labels_are_set_in_capitals() {
+        assert_eq!(caps("Documents"), "DOCUMENTS");
+        assert_eq!(caps("Größe"), "GRÖSSE");
+    }
+
+    #[test]
+    fn only_the_bundled_phantom_theme_gets_this_shell() {
+        let theme = Theme::builtin("phantom").unwrap();
+        assert_eq!(Skin::of(&theme), Some(Skin::Phantom));
+        assert_eq!(Skin::Phantom.id(), "phantom");
+        let edited = Theme::from_text(Theme::builtin_source("phantom").unwrap()).unwrap();
+        assert_eq!(Skin::of(&edited), None);
+        for id in ["win10", "xp-luna", "macos"] {
+            assert_ne!(Skin::of(&Theme::builtin(id).unwrap()), Some(Skin::Phantom));
+        }
+    }
+
+    #[test]
+    fn phantom_reads_the_same_in_light_and_dark() {
+        let theme = Theme::builtin("phantom").unwrap();
+        let look = Look::new(Skin::Phantom, &theme);
+        assert_eq!(look.content, Color32::WHITE);
+        assert_eq!(look.chrome, PH_BLACK);
+        assert_eq!(look.select, PH_RED);
+        let ratio = crate::theme::contrast_ratio(look.text, look.content, look.content);
+        assert!(ratio >= 7.0, "text on the white canvas: {ratio}");
+        let ratio = crate::theme::contrast_ratio(look.select_text, look.select, look.content);
+        assert!(ratio >= 4.5, "white on the red banner: {ratio}");
+        let ratio = crate::theme::contrast_ratio(look.menu_hover_text, look.menu, look.menu);
+        assert!(ratio >= 7.0, "white on the black menu: {ratio}");
+    }
+}

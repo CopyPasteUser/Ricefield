@@ -302,7 +302,7 @@ impl Explorer {
             drives,
         };
         match skin {
-            Skin::Ten => {
+            Skin::Ten | Skin::Phantom => {
                 let mut places = folders(&[
                     "Desktop",
                     "Documents",
@@ -397,7 +397,7 @@ impl Explorer {
     fn computer_group(&mut self, ui: &mut Ui, look: &Look, group: &Group) {
         let count = group.places.len() + group.drives.len();
         let (head, cell, pad) = match look.skin {
-            Skin::Ten => (34.0, vec2(258.0, 62.0), 16.0),
+            Skin::Ten | Skin::Phantom => (34.0, vec2(258.0, 62.0), 16.0),
             Skin::Luna => (38.0, vec2(226.0, 60.0), 14.0),
             Skin::Mac => (16.0, vec2(128.0, 126.0), 18.0),
         };
@@ -405,7 +405,7 @@ impl Explorer {
         let (rect, _) = ui.allocate_exact_size(vec2(width, head), Sense::hover());
         let painter = ui.painter().clone();
         match look.skin {
-            Skin::Ten => {
+            Skin::Ten | Skin::Phantom => {
                 let ink = if look.dark {
                     rgb(0xdedede)
                 } else {
@@ -609,7 +609,7 @@ impl Explorer {
         let painter = ui.painter().clone();
         let tint = Color32::from_white_alpha((255.0 * opacity) as u8);
         match look.skin {
-            Skin::Ten => {
+            Skin::Ten | Skin::Phantom => {
                 if selected {
                     painter.rect_filled(rect, 0.0, look.select);
                 } else if response.hovered() {
