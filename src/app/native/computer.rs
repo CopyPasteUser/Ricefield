@@ -609,7 +609,60 @@ impl Explorer {
         let painter = ui.painter().clone();
         let tint = Color32::from_white_alpha((255.0 * opacity) as u8);
         match look.skin {
-            Skin::Ten | Skin::Phantom => {
+            Skin::Phantom => {
+                if selected {
+                    painter.rect_filled(rect, 0.0, Color32::from_rgb(0xd9, 0x04, 0x16));
+                } else if response.hovered() {
+                    painter.rect_filled(rect, 0.0, Color32::from_rgb(0x2a, 0x08, 0x0c));
+                }
+                let icon = Rect::from_min_size(rect.min + vec2(5.0, 5.0), vec2(48.0, 48.0));
+                // Original Noir-Comic drive/folder badge (no Cobalt blue icon).
+                let card = vec![
+                    pos2(icon.left() + 4.0, icon.top() + 2.0),
+                    pos2(icon.right() - 1.0, icon.top() + 2.0),
+                    pos2(icon.right() - 5.0, icon.bottom() - 2.0),
+                    pos2(icon.left(), icon.bottom() - 2.0),
+                ];
+                painter.add(egui::Shape::convex_polygon(
+                    card,
+                    Color32::from_rgb(0x0a, 0x0a, 0x0c),
+                    egui::Stroke::new(2.0, Color32::WHITE),
+                ));
+                let stripe = vec![
+                    pos2(icon.left() + 3.0, icon.bottom() - 12.0),
+                    pos2(icon.right() - 4.0, icon.bottom() - 12.0),
+                    pos2(icon.right() - 6.0, icon.bottom() - 4.0),
+                    pos2(icon.left() + 1.0, icon.bottom() - 4.0),
+                ];
+                painter.add(egui::Shape::convex_polygon(
+                    stripe,
+                    Color32::from_rgb(0xd9, 0x04, 0x16),
+                    egui::Stroke::NONE,
+                ));
+                let inner = Rect::from_center_size(icon.center() - vec2(0.0, 3.0), vec2(24.0, 14.0));
+                painter.rect_filled(inner, 0.0, Color32::WHITE);
+                painter.rect_filled(
+                    Rect::from_min_size(inner.min + vec2(3.0, 4.0), vec2(12.0, 3.0)),
+                    0.0,
+                    Color32::from_rgb(0x0a, 0x0a, 0x0c),
+                );
+                let has_bar = picture.ends_with("drive") || picture.ends_with("network");
+                let y = if has_bar {
+                    rect.top() + 12.0
+                } else {
+                    icon.center().y
+                };
+                text(
+                    &painter,
+                    pos2(rect.left() + 58.0, y),
+                    Align2::LEFT_CENTER,
+                    name,
+                    look.font(),
+                    if selected { Color32::WHITE } else { look.text },
+                    rect.width() - 64.0,
+                );
+            }
+            Skin::Ten => {
                 if selected {
                     painter.rect_filled(rect, 0.0, look.select);
                 } else if response.hovered() {
