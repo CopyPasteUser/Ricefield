@@ -623,6 +623,7 @@ fn shell_german(source: &'static str) -> &'static str {
         "Remove current folder" => "Aktuellen Ordner entfernen",
         "Remove from Bookmarks" => "Aus Lesezeichen entfernen",
         "Search files" => "Dateien suchen",
+        "free" => "frei",
         "Terminal" => "Terminal",
         "archive" => "Archiv",
         "as Compact List" => "als kompakte Liste",

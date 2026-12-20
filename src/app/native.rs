@@ -1227,7 +1227,7 @@ pub(super) fn cells(skin: Skin, view: &str, zoom: f32, width: f32) -> Cells {
         (Skin::Luna, "tiles") => (vec2(214.0, 58.0), vec2(6.0, 4.0), 12.0),
         (Skin::Luna, "compact") => (vec2(200.0, 18.0), vec2(8.0, 0.0), 4.0),
         (Skin::Mac, "grid" | "tiles") => (vec2(112.0, 114.0) * zoom, vec2(6.0, 10.0), 16.0),
-        (Skin::Phantom, "grid") => (vec2(136.0, 124.0) * zoom, vec2(8.0, 8.0), 14.0),
+        (Skin::Phantom, "grid") => (vec2(190.0, 158.0) * zoom, vec2(8.0, 8.0), 20.0),
         (Skin::Phantom, "tiles") => (vec2(246.0, 60.0), vec2(6.0, 6.0), 12.0),
         (Skin::Phantom, "compact") => (vec2(230.0, 24.0), vec2(6.0, 2.0), 12.0),
         (Skin::Mac, "compact") => (vec2(230.0, 22.0), vec2(4.0, 1.0), 10.0),
@@ -2382,7 +2382,7 @@ impl Explorer {
                 Rect::from_min_max(pos2(rect.left(), rect.top() + 37.0 * zoom), rect.max)
             }
             (Skin::Phantom, "grid") => {
-                Rect::from_min_max(pos2(rect.left(), rect.top() + 84.0 * zoom), rect.max)
+                Rect::from_min_max(pos2(rect.left(), rect.top() + 114.0 * zoom), rect.max)
             }
             (Skin::Mac, "grid" | "tiles") => {
                 Rect::from_min_max(pos2(rect.left(), rect.top() + 76.0 * zoom), rect.max)
@@ -2461,7 +2461,9 @@ impl Explorer {
                     let image = Rect::from_center_size(area.center(), size * scale);
                     phantom::framed_thumbnail(&painter, texture, image, faded);
                 } else {
-                    phantom::entry_icon(&painter, area, entry.is_dir, entry.is_symlink, faded);
+                    let kind =
+                        phantom::picture_for(entry.is_dir.then_some(&*name), entry_picture(entry));
+                    phantom::entry_icon(&painter, area, kind, entry.is_symlink, faded);
                 }
                 return;
             }
@@ -2532,7 +2534,7 @@ impl Explorer {
         match (skin, view) {
             (Skin::Phantom, "grid") => {
                 let zoom = self.config.clamped_zoom();
-                let side = 64.0 * zoom;
+                let side = 96.0 * zoom;
                 let name_area = self.name_rect(skin, rect);
                 if !selected && hovered {
                     phantom::hover_outline(&painter, rect.shrink(2.0));
@@ -2828,7 +2830,7 @@ impl Explorer {
         selected: bool,
     ) {
         let ink = if selected { Color32::WHITE } else { look.text };
-        let font = look.bold_sized(12.0);
+        let font = look.bold_sized(13.0);
         let behind = painter.add(egui::Shape::Noop);
         let center = pos2(top.x + width * 0.5, top.y + 2.0);
         let galley = caption(painter, center, name, font, ink, width - 22.0, 2);

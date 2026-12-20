@@ -5,11 +5,11 @@
 
 use super::*;
 
-const TITLE: f32 = 36.0;
+const TITLE: f32 = 56.0;
 const MENU: f32 = 28.0;
-const NAV: f32 = 50.0;
-const ACTIONS: f32 = 40.0;
-const STATUS: f32 = 28.0;
+const NAV: f32 = 72.0;
+const ACTIONS: f32 = 46.0;
+const STATUS: f32 = 30.0;
 /// Horizontal lean of every slanted shape.
 const SKEW: f32 = 8.0;
 const WHITE: Color32 = Color32::WHITE;
@@ -171,9 +171,94 @@ pub(super) fn caps(label: &str) -> String {
 
 // --- File pictures -------------------------------------------------------------
 
+/// Symbol on the front of a folder, picked from the folder's own name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Glyph {
+    Photo,
+    Note,
+    Film,
+    Code,
+    Star,
+}
+
+/// What the picture of an entry shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Picture {
+    Folder(Glyph),
+    Photo,
+    Cassette,
+    Clip,
+    Papers,
+    Notepad,
+    Box,
+    Sheet,
+}
+
+pub(super) fn folder_glyph(name: &str) -> Glyph {
+    let lower = name.to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|word| lower.contains(word));
+    if has(&["picture", "photo", "image", "wallpaper", "screenshot"]) {
+        Glyph::Photo
+    } else if has(&["music", "audio", "sound", "song", "podcast"]) {
+        Glyph::Note
+    } else if has(&["video", "movie", "film", "clip"]) {
+        Glyph::Film
+    } else if lower == "src"
+        || lower == "bin"
+        || lower == ".git"
+        || has(&["script", "code", "source", "projects", "dev"])
+    {
+        Glyph::Code
+    } else {
+        Glyph::Star
+    }
+}
+
+/// Picture for an entry: `folder` is its name when it is a directory and
+/// `picture` the kind from `entry_picture`.
+pub(super) fn picture_for(folder: Option<&str>, picture: &str) -> Picture {
+    if let Some(name) = folder {
+        return Picture::Folder(folder_glyph(name));
+    }
+    match picture {
+        "image" => Picture::Photo,
+        "audio" => Picture::Cassette,
+        "video" => Picture::Clip,
+        "pdf" | "writing" | "sheet" | "slides" => Picture::Papers,
+        "text" => Picture::Notepad,
+        "archive" => Picture::Box,
+        _ => Picture::Sheet,
+    }
+}
+
+fn shifted(parts: &[Vec<Pos2>], by: Vec2) -> Vec<Vec<Pos2>> {
+    parts
+        .iter()
+        .map(|part| part.iter().map(|point| *point + by).collect())
+        .collect()
+}
+
+/// Comic shape with a hard black shadow offset down and to the right.
+fn shadowed(
+    painter: &Painter,
+    parts: &[Vec<Pos2>],
+    fill: Color32,
+    outline: Color32,
+    width: f32,
+    shadow: f32,
+) {
+    let dropped = shifted(parts, vec2(shadow, shadow));
+    comic(painter, &dropped, PH_BLACK, PH_BLACK, width);
+    comic(painter, parts, fill, outline, width);
+}
+
+fn quad(a: Pos2, b: Pos2) -> Vec<Pos2> {
+    vec![a, pos2(b.x, a.y), b, pos2(a.x, b.y)]
+}
+
 /// Comic picture of a folder or file inside `area`; `faded` for cut and
 /// hidden entries.
-pub(super) fn entry_icon(painter: &Painter, area: Rect, folder: bool, symlink: bool, faded: bool) {
+pub(super) fn entry_icon(painter: &Painter, area: Rect, kind: Picture, symlink: bool, faded: bool) {
     let mut painter = painter.clone();
     if faded {
         painter.multiply_opacity(0.5);
@@ -181,20 +266,33 @@ pub(super) fn entry_icon(painter: &Painter, area: Rect, folder: bool, symlink: b
     let side = area.width().min(area.height());
     let square = Rect::from_center_size(area.center(), vec2(side, side));
     let at = |u: f32, v: f32| pos2(square.left() + u * side, square.top() + v * side);
+    if side >= 40.0 {
+        rich_icon(&painter, side, &at, kind);
+    } else {
+        simple_icon(&painter, side, &at, kind);
+    }
+    let line = (side / 28.0).clamp(1.0, 3.0);
+    if symlink {
+        let badge = vec![at(0.0, 1.0), at(0.34, 1.0), at(0.0, 0.62)];
+        comic(&painter, &[badge], PH_RED, PH_BLACK, line);
+    }
+}
+
+fn simple_icon(painter: &Painter, side: f32, at: &dyn Fn(f32, f32) -> Pos2, kind: Picture) {
     let line = (side / 28.0).clamp(1.0, 2.0);
-    if folder {
+    if matches!(kind, Picture::Folder(_)) {
         let tab = vec![at(0.04, 0.2), at(0.38, 0.2), at(0.47, 0.34), at(0.04, 0.34)];
         let back = vec![at(0.04, 0.3), at(0.96, 0.3), at(0.96, 0.86), at(0.04, 0.86)];
-        comic(&painter, &[tab, back], PH_RED, WHITE, line);
+        comic(painter, &[tab, back], PH_RED, PH_BLACK, line);
         let front = vec![
             at(0.04, 0.86),
             at(0.15, 0.46),
             at(0.98, 0.46),
             at(0.87, 0.86),
         ];
-        comic(&painter, &[front], PH_BLACK, WHITE, line);
+        comic(painter, &[front], PH_BLACK, PH_BLACK, line);
         if side >= 20.0 {
-            paint_star(&painter, at(0.54, 0.66), side * 0.12, WHITE);
+            paint_star(painter, at(0.54, 0.66), side * 0.12, WHITE);
         }
     } else {
         let sheet = vec![
@@ -204,9 +302,9 @@ pub(super) fn entry_icon(painter: &Painter, area: Rect, folder: bool, symlink: b
             at(0.86, 0.94),
             at(0.18, 0.94),
         ];
-        comic(&painter, &[sheet], PH_BLACK, WHITE, line);
+        comic(painter, &[sheet], PH_BLACK, PH_BLACK, line);
         let fold = vec![at(0.62, 0.06), at(0.86, 0.3), at(0.62, 0.3)];
-        comic(&painter, &[fold], PH_RED, WHITE, line);
+        comic(painter, &[fold], PH_RED, PH_BLACK, line);
         if side >= 20.0 {
             for row in [0.5, 0.64, 0.78] {
                 painter.hline(
@@ -217,9 +315,253 @@ pub(super) fn entry_icon(painter: &Painter, area: Rect, folder: bool, symlink: b
             }
         }
     }
-    if symlink {
-        let badge = vec![at(0.0, 1.0), at(0.34, 1.0), at(0.0, 0.62)];
-        comic(&painter, &[badge], PH_RED, WHITE, line);
+}
+
+fn rich_icon(painter: &Painter, side: f32, at: &dyn Fn(f32, f32) -> Pos2, kind: Picture) {
+    let line = (side / 30.0).clamp(1.5, 3.5);
+    let drop = side * 0.045;
+    let ink = Stroke::new(line, PH_BLACK);
+    let rect = |a: (f32, f32), b: (f32, f32)| quad(at(a.0, a.1), at(b.0, b.1));
+    match kind {
+        Picture::Folder(glyph) => {
+            // Red outer outline around the black body, as in a comic panel.
+            let tab = vec![
+                at(0.05, 0.14),
+                at(0.40, 0.14),
+                at(0.50, 0.30),
+                at(0.05, 0.30),
+            ];
+            let back = rect((0.05, 0.26), (0.95, 0.88));
+            shadowed(painter, &[tab, back], PH_RED, PH_BLACK, line, drop);
+            let front = vec![
+                at(0.05, 0.88),
+                at(0.15, 0.40),
+                at(0.97, 0.40),
+                at(0.87, 0.88),
+            ];
+            comic(painter, &[front], PH_BLACK, PH_RED, line);
+            painter.hline(
+                at(0.17, 0.44).x..=at(0.93, 0.44).x,
+                at(0.17, 0.44).y,
+                Stroke::new(line, WHITE),
+            );
+            let c = at(0.52, 0.66);
+            let unit = side * 0.1;
+            let white = Stroke::new(line * 1.2, WHITE);
+            match glyph {
+                Glyph::Star => paint_star(painter, c, unit * 1.6, WHITE),
+                Glyph::Photo => {
+                    for (a, b, d) in [(-1.4, 0.0, 1.2), (0.1, 1.5, 1.3)] {
+                        painter.add(egui::Shape::convex_polygon(
+                            vec![
+                                c + vec2(a * unit, unit),
+                                c + vec2((a + b) * 0.5 * unit + 0.4 * unit, -d * unit),
+                                c + vec2((b + 1.0) * unit, unit),
+                            ],
+                            WHITE,
+                            Stroke::NONE,
+                        ));
+                    }
+                    painter.circle_filled(c + vec2(1.1 * unit, -0.9 * unit), unit * 0.35, WHITE);
+                }
+                Glyph::Note => {
+                    for dx in [-0.9, 1.0] {
+                        painter.circle_filled(c + vec2(dx * unit, unit), unit * 0.55, WHITE);
+                        painter.line_segment(
+                            [
+                                c + vec2((dx + 0.5) * unit, unit),
+                                c + vec2((dx + 0.5) * unit, -1.3 * unit),
+                            ],
+                            white,
+                        );
+                    }
+                    painter.line_segment(
+                        [
+                            c + vec2(-0.4 * unit, -1.3 * unit),
+                            c + vec2(1.5 * unit, -1.3 * unit),
+                        ],
+                        Stroke::new(line * 2.0, WHITE),
+                    );
+                }
+                Glyph::Film => {
+                    let frame = Rect::from_center_size(c, vec2(unit * 3.6, unit * 2.6));
+                    painter.rect_stroke(frame, 0.0, white, StrokeKind::Middle);
+                    for index in 0..4 {
+                        let x = frame.left() + unit * (0.3 + 0.9 * index as f32);
+                        for y in [frame.top() - unit * 0.1, frame.bottom() - unit * 0.3] {
+                            painter.rect_filled(
+                                Rect::from_min_size(pos2(x, y), vec2(unit * 0.4, unit * 0.4)),
+                                0.0,
+                                WHITE,
+                            );
+                        }
+                    }
+                    painter.add(egui::Shape::convex_polygon(
+                        vec![
+                            c + vec2(-0.5 * unit, -0.6 * unit),
+                            c + vec2(0.7 * unit, 0.0),
+                            c + vec2(-0.5 * unit, 0.6 * unit),
+                        ],
+                        WHITE,
+                        Stroke::NONE,
+                    ));
+                }
+                Glyph::Code => {
+                    painter.text(
+                        c,
+                        Align2::CENTER_CENTER,
+                        "</>",
+                        FontId::new(side * 0.22, bold_family()),
+                        WHITE,
+                    );
+                }
+            }
+        }
+        Picture::Photo => {
+            let outer = rect((0.1, 0.14), (0.9, 0.88));
+            shadowed(painter, &[outer], PH_RED, PH_BLACK, line, drop);
+            comic(
+                painter,
+                &[rect((0.19, 0.23), (0.81, 0.79))],
+                WHITE,
+                PH_BLACK,
+                line,
+            );
+            for part in [
+                vec![at(0.22, 0.79), at(0.42, 0.45), at(0.6, 0.79)],
+                vec![at(0.5, 0.79), at(0.66, 0.56), at(0.81, 0.79)],
+            ] {
+                painter.add(egui::Shape::convex_polygon(part, PH_BLACK, Stroke::NONE));
+            }
+            painter.circle_filled(at(0.68, 0.36), side * 0.06, PH_RED);
+        }
+        Picture::Cassette => {
+            let body = rect((0.06, 0.2), (0.94, 0.82));
+            shadowed(painter, &[body], PH_BLACK, PH_RED, line * 1.4, drop);
+            comic(
+                painter,
+                &[rect((0.16, 0.28), (0.84, 0.54))],
+                WHITE,
+                PH_BLACK,
+                line * 0.8,
+            );
+            painter.hline(
+                at(0.22, 0.4).x..=at(0.78, 0.4).x,
+                at(0.22, 0.4).y,
+                Stroke::new(line, PH_RED),
+            );
+            for x in [0.34, 0.66] {
+                painter.circle_filled(at(x, 0.68), side * 0.07, WHITE);
+                painter.circle_filled(at(x, 0.68), side * 0.03, PH_BLACK);
+            }
+        }
+        Picture::Clip => {
+            let body = rect((0.08, 0.2), (0.92, 0.8));
+            shadowed(painter, &[body], PH_BLACK, PH_RED, line * 1.4, drop);
+            for index in 0..5 {
+                let x = 0.14 + 0.15 * index as f32;
+                for y in [0.24, 0.72] {
+                    painter.rect_filled(
+                        Rect::from_min_size(at(x, y), vec2(side * 0.07, side * 0.05)),
+                        0.0,
+                        WHITE,
+                    );
+                }
+            }
+            painter.add(egui::Shape::convex_polygon(
+                vec![at(0.42, 0.34), at(0.62, 0.5), at(0.42, 0.66)],
+                PH_RED,
+                Stroke::NONE,
+            ));
+        }
+        Picture::Papers => {
+            let back = vec![
+                at(0.26, 0.08),
+                at(0.86, 0.08),
+                at(0.86, 0.84),
+                at(0.26, 0.84),
+            ];
+            shadowed(painter, &[back], WHITE, PH_RED, line, drop);
+            comic(
+                painter,
+                &[rect((0.14, 0.16), (0.74, 0.94))],
+                WHITE,
+                PH_BLACK,
+                line,
+            );
+            painter.rect_filled(
+                Rect::from_min_max(at(0.2, 0.22), at(0.52, 0.29)),
+                0.0,
+                PH_RED,
+            );
+            for row in [0.38, 0.47, 0.56] {
+                painter.hline(at(0.2, row).x..=at(0.68, row).x, at(0.2, row).y, ink);
+            }
+            painter.rect_stroke(
+                Rect::from_min_max(at(0.42, 0.66), at(0.68, 0.84)),
+                0.0,
+                Stroke::new(line, PH_RED),
+                StrokeKind::Middle,
+            );
+            painter.hline(
+                at(0.46, 0.75).x..=at(0.64, 0.75).x,
+                at(0.46, 0.75).y,
+                Stroke::new(line, PH_RED),
+            );
+        }
+        Picture::Notepad => {
+            let sheet = vec![
+                at(0.12, 0.08),
+                at(0.72, 0.08),
+                at(0.72, 0.94),
+                at(0.12, 0.94),
+            ];
+            shadowed(painter, &[sheet], WHITE, PH_BLACK, line, drop);
+            for row in [0.22, 0.34, 0.46, 0.58] {
+                painter.hline(at(0.2, row).x..=at(0.64, row).x, at(0.2, row).y, ink);
+            }
+            let (from, to) = (at(0.5, 0.78), at(0.9, 0.34));
+            painter.line_segment([from, to], Stroke::new(side * 0.12 + line * 2.0, PH_BLACK));
+            painter.line_segment([from, to], Stroke::new(side * 0.12, PH_RED));
+            painter.add(egui::Shape::convex_polygon(
+                vec![at(0.42, 0.9), at(0.46, 0.74), at(0.56, 0.82)],
+                PH_BLACK,
+                Stroke::NONE,
+            ));
+        }
+        Picture::Box => {
+            let lid = rect((0.08, 0.2), (0.92, 0.42));
+            let base = rect((0.14, 0.4), (0.86, 0.9));
+            shadowed(painter, &[base, lid], PH_RED, PH_BLACK, line, drop);
+            comic(
+                painter,
+                &[rect((0.08, 0.2), (0.92, 0.42))],
+                PH_BLACK,
+                PH_BLACK,
+                line,
+            );
+            comic(
+                painter,
+                &[rect((0.4, 0.5), (0.6, 0.62))],
+                WHITE,
+                PH_BLACK,
+                line * 0.8,
+            );
+        }
+        Picture::Sheet => {
+            let tall = rect((0.18, 0.06), (0.62, 0.94));
+            let wide = rect((0.18, 0.3), (0.86, 0.94));
+            shadowed(painter, &[tall, wide], PH_BLACK, PH_BLACK, line, drop);
+            let fold = vec![at(0.62, 0.06), at(0.86, 0.3), at(0.62, 0.3)];
+            comic(painter, &[fold], PH_RED, PH_BLACK, line);
+            for row in [0.5, 0.64, 0.78] {
+                painter.hline(
+                    at(0.3, row).x..=at(0.74, row).x,
+                    at(0.3, row).y,
+                    Stroke::new(line, WHITE),
+                );
+            }
+        }
     }
 }
 
@@ -268,39 +610,96 @@ pub(super) fn hover_outline(painter: &Painter, rect: Rect) {
 
 // --- Window --------------------------------------------------------------------
 
+/// Darker red dots that fade in towards the right of a red band.
+fn halftone(painter: &Painter, area: Rect) {
+    let dots = rgb(0x9e0310);
+    let step = 9.0;
+    let columns = (area.width() / step) as usize;
+    let rows = (area.height() / step) as usize;
+    for row in 0..rows {
+        for column in 0..columns {
+            let t = column as f32 / columns.max(1) as f32;
+            let radius = 0.3 + 2.0 * t;
+            if radius < 0.9 {
+                continue;
+            }
+            let shift = if row % 2 == 0 { 0.0 } else { step * 0.5 };
+            painter.circle_filled(
+                pos2(
+                    area.left() + column as f32 * step + shift,
+                    area.top() + row as f32 * step + step * 0.5,
+                ),
+                radius,
+                dots,
+            );
+        }
+    }
+}
+
+/// White star with a black rim, as the small marks of the mockup.
+fn rimmed_star(painter: &Painter, center: Pos2, radius: f32) {
+    paint_star(painter, center, radius + 3.0, PH_BLACK);
+    paint_star(painter, center, radius, WHITE);
+}
+
 impl Explorer {
     pub(super) fn phantom_shell(&mut self, ui: &mut Ui, look: &Look) {
         let full = ui.ctx().content_rect();
         self.native.phantom_active = None;
-        let bar = |id: &'static str, height: f32| {
+        let bar = |id: &'static str, height: f32, fill: Color32| {
             egui::Panel::top(id)
                 .exact_size(height)
                 .show_separator_line(false)
-                .frame(egui::Frame::new().fill(PH_BLACK))
+                .frame(egui::Frame::new().fill(fill))
         };
-        bar("ph_title", TITLE).show(ui, |ui| self.phantom_title(ui, look));
-        bar("ph_menu", MENU).show(ui, |ui| self.phantom_menu_bar(ui, look));
-        bar("ph_nav", NAV).show(ui, |ui| self.phantom_navigation(ui, look));
-        bar("ph_actions", ACTIONS).show(ui, |ui| self.phantom_actions(ui));
-        self.native_tabs(ui, look);
-        self.recovery_banner(ui);
-        self.transfer_strip(ui);
-        egui::Panel::bottom("ph_status")
-            .exact_size(STATUS)
-            .show_separator_line(false)
-            .frame(egui::Frame::new().fill(PH_BLACK))
-            .show(ui, |ui| self.phantom_status(ui, look));
+        bar("ph_title", TITLE, PH_RED).show(ui, |ui| self.phantom_title(ui, look));
+        bar("ph_menu", MENU, PH_BLACK).show(ui, |ui| self.phantom_menu_bar(ui, look));
+        bar("ph_nav", NAV, PH_RED).show(ui, |ui| self.phantom_navigation(ui, look));
+        // The sidebar starts under the red band and runs to the window bottom;
+        // the status line only spans the file column.
         if self.config.show_sidebar && full.width() > 560.0 {
             egui::Panel::left("ph_sidebar")
                 .resizable(true)
-                .default_size(232.0)
+                .default_size(if full.width() < 1000.0 { 210.0 } else { 250.0 })
                 .size_range(150.0..=420.0)
                 .show_separator_line(false)
                 .frame(egui::Frame::new().fill(PH_BLACK))
                 .show(ui, |ui| self.phantom_sidebar(ui, look));
         }
+        egui::Panel::bottom("ph_status")
+            .exact_size(STATUS)
+            .show_separator_line(false)
+            .frame(egui::Frame::new().fill(PH_BLACK))
+            .show(ui, |ui| self.phantom_status(ui, look));
+        // The action buttons are painted last, over the edge of the white panel.
+        let actions = egui::Panel::top("ph_actions")
+            .exact_size(ACTIONS)
+            .show_separator_line(false)
+            .frame(egui::Frame::new())
+            .show(ui, |ui| {
+                let rect = ui.max_rect();
+                let (red, white) = rect.split_top_bottom_at_fraction(0.5);
+                ui.painter().rect_filled(red, 0.0, PH_RED);
+                ui.painter().rect_filled(white, 0.0, WHITE);
+                rect
+            })
+            .inner;
+        self.native_tabs(ui, look);
+        self.recovery_banner(ui);
+        self.transfer_strip(ui);
         self.preview_panel(ui);
+        let area = ui.available_rect_before_wrap();
         self.native_main(ui, look);
+        let panel = Rect::from_min_max(pos2(area.left(), actions.center().y), area.max);
+        ui.painter()
+            .rect_stroke(panel, 0.0, Stroke::new(3.0, PH_RED), StrokeKind::Inside);
+        ui.painter().rect_stroke(
+            panel.shrink(3.0),
+            0.0,
+            Stroke::new(3.0, PH_BLACK),
+            StrokeKind::Inside,
+        );
+        self.phantom_actions(ui, actions);
         self.phantom_active_row(ui);
         if !ui.input(maximized) {
             let painter = ui.ctx().layer_painter(egui::LayerId::new(
@@ -330,38 +729,39 @@ impl Explorer {
             ))
             .with_clip_rect(row.clip);
         let banner = Rect::from_min_max(
-            pos2(row.rect.left() - 2.0, row.rect.top()),
-            pos2(row.rect.right() + 24.0, row.rect.bottom()),
+            pos2(row.rect.left() - 4.0, row.rect.top() - 2.0),
+            pos2(row.rect.right() + 40.0, row.rect.bottom() + 2.0),
         );
         slanted(&painter, banner, SKEW, PH_RED, Stroke::new(2.0, WHITE));
         let middle = banner.center().y;
         shell_art::paint(
             &painter,
             &row.glyph,
-            Rect::from_center_size(pos2(banner.left() + 24.0, middle), vec2(16.0, 16.0)),
+            Rect::from_center_size(pos2(banner.left() + 28.0, middle), vec2(16.0, 16.0)),
             WHITE,
         );
         text(
             &painter,
-            pos2(banner.left() + 40.0, middle),
+            pos2(banner.left() + 46.0, middle),
             Align2::LEFT_CENTER,
             &row.label,
-            FontId::new(12.5, bold_family()),
+            FontId::new(13.0, bold_family()),
             WHITE,
-            banner.width() - 40.0 - 36.0,
+            banner.width() - 46.0 - 44.0,
         );
-        paint_star(&painter, pos2(banner.right() - 18.0, middle), 8.0, WHITE);
+        rimmed_star(&painter, pos2(banner.right() - 20.0, middle), 11.0);
     }
 
     // --- Title and menu bar ---
 
     fn phantom_title(&mut self, ui: &mut Ui, look: &Look) {
-        let rect = ui.max_rect().shrink2(vec2(6.0, 0.0));
-        self.title_area(ui, look, rect, "title");
+        let rect = ui.max_rect();
+        self.title_area(ui, look, rect.shrink2(vec2(6.0, 0.0)), "title");
         let painter = ui.painter().clone();
-        let middle = rect.center().y;
         let large = ui.input(maximized);
-        let mut right = rect.right() - 8.0;
+        let middle = rect.center().y;
+        // Window controls on the red band: a bar, a square and a large cross.
+        let mut right = rect.right() - 14.0;
         for (index, (name, command)) in [
             (i18n::tr("Close"), WindowCommand::Close),
             (
@@ -377,49 +777,39 @@ impl Explorer {
         .into_iter()
         .enumerate()
         {
-            let area = Rect::from_min_size(pos2(right - 32.0, middle - 12.0), vec2(32.0, 24.0));
-            right -= 38.0;
+            let area = Rect::from_min_size(pos2(right - 40.0, middle - 22.0), vec2(40.0, 44.0));
+            right -= 46.0;
             let response = hot(ui, area, ("window", index), name, true).on_hover_text(name);
-            let fill = if response.hovered() {
-                PH_RED_HOVER
-            } else if command == WindowCommand::Close {
-                PH_RED
-            } else {
-                PH_BLACK
-            };
-            painter.rect_filled(area, 0.0, fill);
-            painter.rect_stroke(area, 0.0, Stroke::new(2.0, WHITE), StrokeKind::Inside);
             if response.has_focus() {
-                painter.rect_stroke(
-                    area.expand(3.0),
-                    0.0,
-                    Stroke::new(2.0, PH_RED_HOVER),
-                    StrokeKind::Inside,
-                );
+                painter.rect_stroke(area, 0.0, Stroke::new(2.0, PH_BLACK), StrokeKind::Inside);
             }
-            let ink = Stroke::new(2.0, WHITE);
-            let center = area.center();
+            let c = area.center();
+            let lit = response.hovered();
+            let ink = if lit { PH_BLACK } else { WHITE };
             match command {
                 WindowCommand::Minimize => {
-                    painter.hline(center.x - 6.0..=center.x + 6.0, center.y + 4.0, ink);
+                    let (a, b) = (c + vec2(-11.0, 9.0), c + vec2(11.0, 9.0));
+                    painter.line_segment([a, b], Stroke::new(8.0, PH_BLACK));
+                    painter.line_segment([a, b], Stroke::new(4.0, ink));
                 }
                 WindowCommand::Maximize => {
+                    let square = Rect::from_center_size(c, vec2(22.0, 20.0));
                     painter.rect_stroke(
-                        Rect::from_center_size(center, vec2(12.0, 10.0)),
+                        square,
                         0.0,
-                        ink,
+                        Stroke::new(8.0, PH_BLACK),
                         StrokeKind::Middle,
                     );
+                    painter.rect_stroke(square, 0.0, Stroke::new(4.0, ink), StrokeKind::Middle);
                 }
                 WindowCommand::Close => {
                     for side in [-1.0, 1.0] {
-                        painter.line_segment(
-                            [
-                                center + vec2(-5.0, -5.0 * side),
-                                center + vec2(5.0, 5.0 * side),
-                            ],
-                            ink,
-                        );
+                        let (a, b) = (c + vec2(-12.0, -12.0 * side), c + vec2(12.0, 12.0 * side));
+                        painter.line_segment([a, b], Stroke::new(9.0, PH_BLACK));
+                    }
+                    for side in [-1.0, 1.0] {
+                        let (a, b) = (c + vec2(-12.0, -12.0 * side), c + vec2(12.0, 12.0 * side));
+                        painter.line_segment([a, b], Stroke::new(5.0, ink));
                     }
                 }
             }
@@ -427,34 +817,59 @@ impl Explorer {
                 self.window_command(ui.ctx(), command);
             }
         }
-        let font = FontId::new(15.0, bold_family());
-        let mut x = rect.left() + 8.0;
-        let name = text(
+        // The black tab with the title reaches over the top edge of the window.
+        let folder = caps(&self.current_title(look));
+        let big = FontId::new(26.0, bold_family());
+        let lead = "RICEFIELD //";
+        let badge_room = 90.0;
+        let limit = (right - rect.left() - 24.0).max(120.0);
+        let lead_width = text_width(&painter, lead, big.clone());
+        let folder_width = text_width(&painter, &folder, big.clone());
+        let wanted = badge_room + lead_width + 10.0 + folder_width + 50.0;
+        let tab = Rect::from_min_max(
+            pos2(rect.left(), rect.top()),
+            pos2(rect.left() + wanted.min(limit), rect.bottom()),
+        );
+        painter.add(egui::Shape::convex_polygon(
+            slant(tab, 18.0).to_vec(),
+            PH_BLACK,
+            Stroke::NONE,
+        ));
+        let slanted_tab = slant(tab, 18.0);
+        painter.add(egui::Shape::line(
+            vec![
+                slanted_tab[3],
+                slanted_tab[0],
+                slanted_tab[1],
+                slanted_tab[2],
+            ],
+            Stroke::new(3.0, WHITE),
+        ));
+        let badge = Rect::from_min_size(pos2(tab.left() + 24.0, middle - 19.0), vec2(48.0, 38.0));
+        slanted(&painter, badge, 8.0, PH_RED, Stroke::new(2.0, WHITE));
+        paint_star(&painter, badge.center(), 13.0, WHITE);
+        let mut x = badge.right() + 14.0;
+        let room = (tab.right() - 30.0 - x).max(0.0);
+        let lead_shown = text(
             &painter,
             pos2(x, middle),
             Align2::LEFT_CENTER,
-            "RICEFIELD",
-            font.clone(),
+            lead,
+            big.clone(),
             WHITE,
-            (right - x - 40.0).max(0.0),
+            room,
         );
-        x = name.right() + 12.0;
-        let folder = caps(&self.current_title(look));
-        let room = right - x - 8.0;
-        if room > 60.0 {
-            let inner = room - SKEW * 2.0 - 20.0;
-            let wide = text_width(&painter, &folder, font.clone()).min(inner.max(0.0));
-            let tag =
-                Rect::from_min_size(pos2(x, middle - 13.0), vec2(wide + SKEW * 2.0 + 20.0, 26.0));
-            slanted(&painter, tag, SKEW, PH_RED, Stroke::new(2.0, WHITE));
+        x = lead_shown.right() + 10.0;
+        let left = tab.right() - 30.0 - x;
+        if left > 30.0 {
             text(
                 &painter,
-                tag.center(),
-                Align2::CENTER_CENTER,
+                pos2(x, middle),
+                Align2::LEFT_CENTER,
                 &folder,
-                font,
-                WHITE,
-                wide,
+                big,
+                PH_RED_HOVER,
+                left,
             );
         }
     }
@@ -462,7 +877,7 @@ impl Explorer {
     fn phantom_menu_bar(&mut self, ui: &mut Ui, look: &Look) {
         let rect = ui.max_rect().shrink2(vec2(8.0, 0.0));
         let painter = ui.painter().clone();
-        let font = FontId::new(11.5, bold_family());
+        let font = FontId::new(14.0, bold_family());
         let mut x = rect.left();
         for (index, title) in [
             i18n::tr("File"),
@@ -683,14 +1098,21 @@ impl Explorer {
             !self.current().forward.is_empty(),
             self.can_go_up(),
         );
-        let mut x = rect.left() + 14.0;
+        halftone(
+            &painter,
+            Rect::from_min_max(
+                pos2(rect.right() - rect.width() * 0.4, rect.top()),
+                rect.max,
+            ),
+        );
+        let mut x = rect.left() + 16.0;
         for (heading, name, enabled) in [
             (Heading::Left, i18n::tr("Back"), back),
             (Heading::Right, i18n::tr("Forward"), forward),
             (Heading::Up, i18n::tr("Up"), up),
         ] {
-            let area = Rect::from_min_size(pos2(x, middle - 17.0), vec2(46.0, 34.0));
-            x += 54.0;
+            let area = Rect::from_min_size(pos2(x, middle - 23.0), vec2(56.0, 46.0));
+            x += 64.0;
             let response = hot(ui, area, ("arrow", name), name, enabled).on_hover_text(name);
             let fill = if !enabled {
                 DISABLED_FILL
@@ -702,12 +1124,20 @@ impl Explorer {
             if response.has_focus() {
                 comic(
                     &painter,
-                    &arrow(area.expand(3.0), heading),
+                    &arrow(area.expand(4.0), heading),
                     Color32::TRANSPARENT,
-                    PH_RED_HOVER,
-                    2.0,
+                    WHITE,
+                    4.0,
                 );
             }
+            // Thick black rim under a white one, filled red.
+            comic(
+                &painter,
+                &arrow(area, heading),
+                Color32::TRANSPARENT,
+                PH_BLACK,
+                4.0,
+            );
             comic(&painter, &arrow(area, heading), fill, WHITE, 2.0);
             if pressed(ui, &response) {
                 match heading {
@@ -720,15 +1150,15 @@ impl Explorer {
                 context_menu(look, &response, |ui| self.history_menu(ui, look));
             }
         }
-        x += 6.0;
-        let search_width = (rect.width() * 0.26).clamp(150.0, 300.0);
+        x += 8.0;
+        let search_width = (rect.width() * 0.26).clamp(170.0, 330.0);
         let search = Rect::from_min_max(
-            pos2(rect.right() - 14.0 - search_width, middle - 16.0),
-            pos2(rect.right() - 14.0, middle + 16.0),
+            pos2(rect.right() - 20.0 - search_width, middle - 19.0),
+            pos2(rect.right() - 20.0, middle + 17.0),
         );
         let address = Rect::from_min_max(
-            pos2(x, middle - 16.0),
-            pos2((search.left() - 16.0).max(x + 60.0), middle + 16.0),
+            pos2(x, middle - 21.0),
+            pos2((search.left() - 22.0).max(x + 80.0), middle + 19.0),
         );
         self.phantom_address(ui, look, address);
         self.phantom_search(ui, look, search);
@@ -736,16 +1166,17 @@ impl Explorer {
 
     fn phantom_address(&mut self, ui: &mut Ui, look: &Look, rect: Rect) {
         let painter = ui.painter().clone();
-        slanted(&painter, rect, SKEW, WHITE, Stroke::NONE);
-        // A red underline gives the white bar the weight of the mockup.
-        painter.hline(
-            rect.left() + 2.0..=rect.right() - SKEW - 2.0,
-            rect.bottom() - 1.0,
-            Stroke::new(2.0, PH_RED),
+        slanted(&painter, rect, SKEW, WHITE, Stroke::new(3.0, PH_BLACK));
+        // A small star at each end, as on the mockup's breadcrumb bar.
+        rimmed_star(&painter, pos2(rect.left() + 2.0, rect.top() - 1.0), 7.0);
+        rimmed_star(
+            &painter,
+            pos2(rect.right() - SKEW, rect.bottom() + 1.0),
+            8.0,
         );
         let inside = Rect::from_min_max(
-            pos2(rect.left() + SKEW + 6.0, rect.top()),
-            pos2(rect.right() - SKEW - 6.0, rect.bottom() - 2.0),
+            pos2(rect.left() + SKEW + 12.0, rect.top() + 2.0),
+            pos2(rect.right() - SKEW - 16.0, rect.bottom() - 2.0),
         );
         if self.breadcrumb_edit_address || self.focus_address {
             self.breadcrumb_edit_address = true;
@@ -866,7 +1297,7 @@ impl Explorer {
 
     fn phantom_search(&mut self, ui: &mut Ui, look: &Look, rect: Rect) {
         let painter = ui.painter().clone();
-        slanted(&painter, rect, SKEW, WHITE, Stroke::NONE);
+        slanted(&painter, rect, SKEW, WHITE, Stroke::new(3.0, PH_BLACK));
         let searching = !self.current().query.is_empty();
         let close = Rect::from_center_size(
             pos2(rect.right() - SKEW - 10.0, rect.center().y),
@@ -887,7 +1318,7 @@ impl Explorer {
         if search.has_focus() {
             slanted(
                 &painter,
-                rect,
+                rect.shrink(4.0),
                 SKEW,
                 Color32::TRANSPARENT,
                 Stroke::new(2.0, PH_RED),
@@ -915,61 +1346,100 @@ impl Explorer {
 
     // --- Action buttons ---
 
-    fn phantom_actions(&mut self, ui: &mut Ui) {
-        let rect = ui.max_rect();
+    fn phantom_actions(&mut self, ui: &mut Ui, rect: Rect) {
         let middle = rect.center().y;
         let painter = ui.painter().clone();
         let folder = self.in_folder();
         let chosen = !self.current().selected.is_empty();
         let details = self.config.view == "list";
-        let view_label = if details {
-            i18n::tr("Icons")
-        } else {
-            i18n::tr("Details")
-        };
-        let buttons: [(&str, &str, bool); 5] = [
-            ("new", i18n::tr("New Folder"), folder),
+        let view_label = format!(
+            "{} {}",
+            i18n::tr("View"),
+            if details {
+                i18n::tr("Icons")
+            } else {
+                i18n::tr("Details")
+            }
+        );
+        let terminal_label = format!("{} {}", i18n::tr("Open"), i18n::tr("Terminal"));
+        let trash_label = format!("{} // {}", i18n::tr("Delete"), i18n::tr("Trash"));
+        let buttons: [(&str, String, bool); 5] = [
+            ("new", i18n::tr("New Folder").to_owned(), folder),
             ("view", view_label, true),
-            ("terminal", i18n::tr("Terminal"), folder),
-            ("properties", i18n::tr("Properties"), chosen || folder),
-            ("trash", i18n::tr("Move to Trash"), chosen),
+            ("terminal", terminal_label, folder),
+            (
+                "properties",
+                i18n::tr("Properties").to_owned(),
+                chosen || folder,
+            ),
+            ("trash", trash_label, chosen),
         ];
-        let font = FontId::new(11.5, bold_family());
+        let skews = [8.0, 12.0, 6.0, 10.0, 7.0];
+        let font = FontId::new(12.5, bold_family());
         let wanted: Vec<f32> = buttons
             .iter()
-            .map(|(_, label, _)| {
-                text_width(&painter, &caps(label), font.clone()) + SKEW * 2.0 + 22.0
-            })
+            .map(|(_, label, _)| text_width(&painter, &caps(label), font.clone()) + 34.0)
             .collect();
-        let gap = 8.0;
-        let room = rect.width() - 28.0 - gap * (buttons.len() - 1) as f32;
+        let gap = if rect.width() < 760.0 { 10.0 } else { 14.0 };
+        let room = rect.width() - 56.0 - gap * (buttons.len() - 1) as f32;
         let total: f32 = wanted.iter().sum();
         let scale = (room / total).min(1.0);
-        let mut x = rect.left() + 14.0;
+        let mut x = rect.left() + 28.0;
         for (index, (id, label, enabled)) in buttons.into_iter().enumerate() {
             let width = (wanted[index] * scale).floor();
-            let area = Rect::from_min_size(pos2(x, middle - 14.0), vec2(width, 28.0));
+            let area = Rect::from_min_size(pos2(x, middle - 18.0), vec2(width, 36.0));
             x += width + gap;
-            let response = hot(ui, area, ("action", id), label, enabled).on_hover_text(label);
-            let (fill, line, ink) = if !enabled {
-                (PH_BLACK, DISABLED_INK, DISABLED_INK)
-            } else if response.hovered() || response.is_pointer_button_down_on() {
-                (PH_RED_HOVER, WHITE, WHITE)
-            } else {
-                (PH_BLACK, WHITE, WHITE)
+            let skew = skews[index];
+            let response = hot(ui, area, ("action", id), &label, enabled).on_hover_text(&label);
+            let dark = index % 2 == 0;
+            let lit = enabled && (response.hovered() || response.is_pointer_button_down_on());
+            let (fill, line, ink) = match (enabled, lit, dark) {
+                (false, _, true) => (DISABLED_FILL, DISABLED_INK, DISABLED_INK),
+                (false, _, false) => (rgb(0xdcdce0), PH_BLACK, rgb(0x6a6a72)),
+                (true, true, true) => (PH_RED_HOVER, WHITE, WHITE),
+                (true, true, false) => (PH_RED_HOVER, PH_BLACK, WHITE),
+                (true, false, true) => (PH_BLACK, WHITE, WHITE),
+                (true, false, false) => (WHITE, PH_BLACK, PH_BLACK),
             };
-            slanted(&painter, area, 6.0, fill, Stroke::new(2.0, line));
+            // Hard black shadow, then the button.
+            slanted(
+                &painter,
+                area.translate(vec2(4.0, 4.0)),
+                skew,
+                PH_BLACK,
+                Stroke::NONE,
+            );
+            slanted(
+                &painter,
+                area,
+                skew,
+                fill,
+                Stroke::new(if dark { 2.0 } else { 3.0 }, line),
+            );
             if response.has_focus() {
-                focus_ring(&painter, area, 6.0);
+                slanted(
+                    &painter,
+                    area.expand(3.0),
+                    skew,
+                    Color32::TRANSPARENT,
+                    Stroke::new(2.0, WHITE),
+                );
+                slanted(
+                    &painter,
+                    area.expand(5.0),
+                    skew,
+                    Color32::TRANSPARENT,
+                    Stroke::new(2.0, PH_BLACK),
+                );
             }
             text(
                 &painter,
                 area.center(),
                 Align2::CENTER_CENTER,
-                &caps(label),
+                &caps(&label),
                 font.clone(),
                 ink,
-                width - 20.0,
+                width - skew * 2.0 - 8.0,
             );
             if pressed(ui, &response) {
                 match id {
@@ -986,20 +1456,37 @@ impl Explorer {
     // --- Sidebar ---
 
     fn phantom_heading(&self, ui: &mut Ui, title: &str) {
-        let (slot, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
+        let (slot, _) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::hover());
+        let label = caps(title);
+        let font = FontId::new(13.0, bold_family());
+        let wide = text_width(ui.painter(), &label, font.clone()) + 56.0;
+        // Flush with the left edge of the window, leaning to the right.
         let bar = Rect::from_min_max(
-            pos2(slot.left() + 6.0, slot.top() + 4.0),
-            pos2(slot.right() - 14.0, slot.bottom() - 4.0),
+            pos2(slot.left(), slot.top() + 4.0),
+            pos2(
+                (slot.left() + wide).min(slot.right() - 8.0),
+                slot.bottom() - 4.0,
+            ),
         );
-        slanted(ui.painter(), bar, SKEW, PH_RED, Stroke::NONE);
+        let corners = slant(bar, 16.0);
+        ui.painter().add(egui::Shape::convex_polygon(
+            vec![
+                corners[0] - vec2(16.0, 0.0),
+                corners[1],
+                corners[2],
+                corners[3],
+            ],
+            PH_RED,
+            Stroke::NONE,
+        ));
         text(
             ui.painter(),
-            pos2(bar.left() + SKEW + 8.0, bar.center().y),
+            pos2(bar.left() + 16.0, bar.center().y),
             Align2::LEFT_CENTER,
-            &caps(title),
-            FontId::new(11.5, bold_family()),
+            &label,
+            font,
             WHITE,
-            bar.width() - SKEW * 2.0 - 16.0,
+            bar.width() - 16.0 - 28.0,
         );
     }
 
@@ -1011,7 +1498,7 @@ impl Explorer {
         selected: bool,
         opacity: f32,
     ) -> Response {
-        let (slot, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
+        let (slot, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
         let rect = Rect::from_min_max(
             pos2(slot.left() + 4.0, slot.top() + 1.0),
             pos2(slot.right() - 14.0, slot.bottom() - 1.0),
@@ -1022,7 +1509,7 @@ impl Explorer {
             let clip = ui.clip_rect();
             self.native.phantom_active = Some(ActiveRow {
                 rect,
-                clip: Rect::from_min_max(clip.min, pos2(clip.max.x + 16.0, clip.max.y)),
+                clip: Rect::from_min_max(clip.min, pos2(clip.max.x + 50.0, clip.max.y)),
                 glyph: glyph.to_owned(),
                 label: label.to_owned(),
             });
@@ -1043,7 +1530,7 @@ impl Explorer {
         shell_art::paint(
             &painter,
             glyph,
-            Rect::from_center_size(pos2(rect.left() + 24.0, rect.center().y), vec2(16.0, 16.0)),
+            Rect::from_center_size(pos2(rect.left() + 24.0, rect.center().y), vec2(18.0, 18.0)),
             Color32::from_white_alpha((255.0 * opacity) as u8),
         );
         text(
@@ -1051,7 +1538,7 @@ impl Explorer {
             pos2(rect.left() + 40.0, rect.center().y),
             Align2::LEFT_CENTER,
             label,
-            FontId::new(12.5, bold_family()),
+            FontId::new(13.0, bold_family()),
             WHITE.gamma_multiply(opacity),
             rect.width() - 40.0 - SKEW,
         );
@@ -1065,17 +1552,6 @@ impl Explorer {
         let edge = ui.max_rect();
         // The frame only covers what the rows use; fill the whole column.
         ui.painter().rect_filled(edge, 0.0, PH_BLACK);
-        // White rule with a black one beside it, so it reads against the white canvas.
-        ui.painter().rect_filled(
-            Rect::from_min_max(pos2(edge.right() - 6.0, edge.top()), edge.max),
-            0.0,
-            WHITE,
-        );
-        ui.painter().rect_filled(
-            Rect::from_min_max(pos2(edge.right() - 3.0, edge.top()), edge.max),
-            0.0,
-            PH_BLACK,
-        );
         let here = match &self.current().remote_uri {
             Some(_) => None,
             None => Some(self.current().path.clone()),
@@ -1086,7 +1562,10 @@ impl Explorer {
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
                 ui.add_space(8.0);
-                self.phantom_heading(ui, i18n::tr("Places"));
+                self.phantom_heading(
+                    ui,
+                    &format!("{} // {}", i18n::tr("Places"), i18n::tr("Folders")),
+                );
                 let mut taken = false;
                 for label in [
                     "Home",
@@ -1173,6 +1652,19 @@ impl Explorer {
                 }
                 context_menu(look, &response, |ui| self.network_menu(ui, look));
                 ui.add_space(10.0);
+                // A few stars fill the empty space under the last row.
+                let free = ui.cursor().top();
+                for (u, v, radius) in [(0.74, 0.0, 9.0), (0.2, 0.5, 13.0), (0.62, 0.9, 7.0)] {
+                    let y = free + 24.0 + (edge.bottom() - free - 48.0).max(0.0) * v;
+                    if y + radius < edge.bottom() - 6.0 && y - radius > free + 6.0 {
+                        paint_star(
+                            ui.painter(),
+                            pos2(edge.left() + edge.width() * u, y),
+                            radius,
+                            WHITE,
+                        );
+                    }
+                }
             });
     }
 
@@ -1192,16 +1684,28 @@ impl Explorer {
             && let Some(free) = tab.free_space
         {
             parts.push(caps(&format!(
-                "{}: {}",
-                i18n::tr("Free space"),
-                filesystem::human_size(free)
+                "{} {}",
+                filesystem::human_size(free),
+                i18n::tr("free")
             )));
         }
         if let Some(chosen) = chosen {
             parts.push(caps(&chosen));
         }
-        let mut x = rect.left() + 16.0;
-        let limit = rect.right() - 16.0;
+        let limit = rect.right() - 18.0;
+        let mark_font = FontId::new(14.0, bold_family());
+        let mark_width = text_width(&painter, "//", mark_font.clone()) + 10.0;
+        let used: f32 = parts
+            .iter()
+            .map(|part| text_width(&painter, part, font.clone()) + 10.0)
+            .sum::<f32>()
+            + mark_width * parts.len().saturating_sub(1) as f32;
+        // Right-aligned, unless there is too much to say or a message follows.
+        let mut x = if self.activity().is_some() {
+            rect.left() + 16.0
+        } else {
+            (limit - used).max(rect.left() + 12.0)
+        };
         for (index, part) in parts.iter().enumerate() {
             if index > 0 {
                 let mark = text(
@@ -1209,7 +1713,7 @@ impl Explorer {
                     pos2(x, middle),
                     Align2::LEFT_CENTER,
                     "//",
-                    FontId::new(14.0, bold_family()),
+                    mark_font.clone(),
                     PH_RED_HOVER,
                     30.0,
                 );
@@ -1307,6 +1811,30 @@ mod tests {
         assert_eq!(arrow(rect, Heading::Right)[1][1].x, rect.right());
         assert_eq!(arrow(rect, Heading::Left)[1][1].x, rect.left());
         assert_eq!(arrow(rect, Heading::Up)[1][1].y, rect.top());
+    }
+
+    #[test]
+    fn folders_get_a_glyph_from_their_name() {
+        assert_eq!(folder_glyph("Pictures"), Glyph::Photo);
+        assert_eq!(folder_glyph("Music"), Glyph::Note);
+        assert_eq!(folder_glyph("Videos"), Glyph::Film);
+        assert_eq!(folder_glyph("src"), Glyph::Code);
+        assert_eq!(folder_glyph(".git"), Glyph::Code);
+        assert_eq!(folder_glyph("Archive"), Glyph::Star);
+    }
+
+    #[test]
+    fn files_get_a_picture_from_their_kind() {
+        assert_eq!(picture_for(None, "image"), Picture::Photo);
+        assert_eq!(picture_for(None, "audio"), Picture::Cassette);
+        assert_eq!(picture_for(None, "pdf"), Picture::Papers);
+        assert_eq!(picture_for(None, "text"), Picture::Notepad);
+        assert_eq!(picture_for(None, "archive"), Picture::Box);
+        assert_eq!(picture_for(None, "other"), Picture::Sheet);
+        assert_eq!(
+            picture_for(Some("Music"), "folder"),
+            Picture::Folder(Glyph::Note)
+        );
     }
 
     #[test]

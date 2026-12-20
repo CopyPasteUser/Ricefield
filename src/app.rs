@@ -6326,16 +6326,19 @@ impl Explorer {
     /// expose transfer history whenever requested.
     fn transfer_strip(&mut self, ui: &mut egui::Ui) {
         let theme = self.theme.clone();
-        if matches!(
-            theme.shell_kind(),
-            ShellKind::Luna
-                | ShellKind::Aero
-                | ShellKind::Ribbon
-                | ShellKind::Aqua
-                | ShellKind::Finder
-                | ShellKind::Chromeos
-                | ShellKind::Classic
-        ) && !self.busy
+        let phantom = self.native_skin() == Some(native::Skin::Phantom);
+        if (phantom
+            || matches!(
+                theme.shell_kind(),
+                ShellKind::Luna
+                    | ShellKind::Aero
+                    | ShellKind::Ribbon
+                    | ShellKind::Aqua
+                    | ShellKind::Finder
+                    | ShellKind::Chromeos
+                    | ShellKind::Classic
+            ))
+            && !self.busy
             && self.operation_queue.is_empty()
             && self.active_operation.is_none()
             && !self.show_operations
