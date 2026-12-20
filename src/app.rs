@@ -11618,11 +11618,11 @@ impl Explorer {
     }
 
     fn main_panel(&mut self, ui: &mut egui::Ui) {
-        if self.discovery_open {
-            if let Some(page) = network_page::style(self.theme.shell_kind()) {
-                self.network_page(ui, &page);
-                return;
-            }
+        if self.discovery_open
+            && let Some(page) = network_page::style(self.theme.shell_kind())
+        {
+            self.network_page(ui, &page);
+            return;
         }
         if self.current().remote_uri.is_some() {
             self.remote_panel(ui);

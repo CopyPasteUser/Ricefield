@@ -64,22 +64,6 @@ fn share_title(name: &str) -> String {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::share_title;
-
-    #[test]
-    fn gvfs_shares_get_readable_names() {
-        assert_eq!(
-            share_title("smb-share:server=nas,share=media"),
-            "media (nas)"
-        );
-        assert_eq!(share_title("sftp:host=pi,user=me"), "pi (sftp)");
-        assert_eq!(share_title("media"), "media");
-        assert_eq!(share_title("odd:name"), "odd:name");
-    }
-}
-
 impl Explorer {
     pub(super) fn root_label(&self, skin: Skin) -> String {
         match skin {
@@ -693,4 +677,20 @@ impl Explorer {
 
 fn opened_by_key(ui: &Ui, response: &Response) -> bool {
     response.has_focus() && ui.input(|input| input.key_pressed(Key::Enter))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::share_title;
+
+    #[test]
+    fn gvfs_shares_get_readable_names() {
+        assert_eq!(
+            share_title("smb-share:server=nas,share=media"),
+            "media (nas)"
+        );
+        assert_eq!(share_title("sftp:host=pi,user=me"), "pi (sftp)");
+        assert_eq!(share_title("media"), "media");
+        assert_eq!(share_title("odd:name"), "odd:name");
+    }
 }

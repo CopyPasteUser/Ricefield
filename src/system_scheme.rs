@@ -205,8 +205,8 @@ impl Watcher {
         if let Some(stdout) = child.stdout.take() {
             std::thread::spawn(move || {
                 for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                    if let Some(dark) = parse_portal_text(&line)
-                        .filter(|_| line.contains("SettingChanged"))
+                    if let Some(dark) =
+                        parse_portal_text(&line).filter(|_| line.contains("SettingChanged"))
                     {
                         publish(Some(dark));
                         if tx.send(dark).is_err() {

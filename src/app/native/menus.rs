@@ -292,10 +292,8 @@ impl Explorer {
                 self.pin(&entry.path);
             }
         }
-        if archive {
-            if menu_item(ui, look, None, i18n::tr("Extract Here"), "", true) {
-                self.extract_archive_here(entry.path.clone());
-            }
+        if archive && menu_item(ui, look, None, i18n::tr("Extract Here"), "", true) {
+            self.extract_archive_here(entry.path.clone());
         }
         menu_line(ui, look);
         if look.skin == Skin::Mac {

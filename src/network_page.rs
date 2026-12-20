@@ -80,6 +80,7 @@ pub struct PageState<'a> {
 }
 
 /// Draw the page; returns the action the user took this frame, if any.
+#[allow(clippy::too_many_arguments)]
 pub fn show(
     ui: &mut egui::Ui,
     style: &PageStyle,
