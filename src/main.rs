@@ -1,3 +1,4 @@
+mod active_recipe;
 mod aero;
 mod app;
 mod aqua;
@@ -38,8 +39,8 @@ mod remote_upload_smb;
 mod shell_art;
 mod shell_components;
 mod shell_renderer;
-mod tags;
 mod system_scheme;
+mod tags;
 mod theme;
 mod theme_editor;
 mod theme_events;

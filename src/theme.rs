@@ -7,7 +7,7 @@ const MAX_THEME_BYTES: u64 = 256 * 1024;
 /// The looks offered in pickers (released rices: Cobalt/Win10, Luna,
 /// Meridian/macOS). The others stay bundled for existing configs and the
 /// XFCE path but are hidden.
-pub const RELEASED_IDS: &[&str] = &["win10", "xp-luna", "macos"];
+pub const RELEASED_IDS: &[&str] = &["win10", "xp-luna", "macos", "phantom"];
 
 /// Dark variants of the two looks that have one (Windows 10 and macOS); Luna and the
 /// older looks stay light like the systems they imitate. Colours match the native shell's
@@ -22,6 +22,10 @@ fn dark_palette(id: &str) -> Option<Palette> {
             "macos" => (
                 "#2d2d2f", "#2d2d2f", "#1e1e1e", "#2a2a2c", "#e6e6e6", "#9a9a9d", "#0a84ff",
                 "#1f4f8f", "#3a3a3c", "#459deb", "#7f8da3",
+            ),
+            "phantom" => (
+                "#0a0a0c", "#141418", "#141418", "#0a0a0c", "#ffffff", "#b8b8c0", "#d90416",
+                "#d90416", "#ffffff", "#d90416", "#b8b8c0",
             ),
             _ => return None,
         };
@@ -49,6 +53,7 @@ pub const BUILTIN_IDS: &[&str] = &[
     "frutiger-aero",
     "chromeos",
     "macos",
+    "phantom",
 ];
 
 /// Translate RiceBowl's shared rice names to RiceField's bundled profiles.
@@ -67,6 +72,7 @@ pub fn ricebowl_id(value: &str) -> Option<&'static str> {
         "frutiger-aero" | "frutigeraero" | "aero" => Some("frutiger-aero"),
         "chromeos" | "chrome-os" | "chrome" => Some("chromeos"),
         "macos" | "mac-os" | "mac" | "macrice" => Some("macos"),
+        "phantom" | "noir" | "noir-comic" => Some("phantom"),
         _ => None,
     }
 }
@@ -375,6 +381,7 @@ impl Theme {
             "frutiger-aero" => include_str!("../themes/frutiger-aero.toml"),
             "chromeos" => include_str!("../themes/chromeos.toml"),
             "macos" => include_str!("../themes/macos.toml"),
+            "phantom" => include_str!("../themes/phantom.toml"),
             _ => return None,
         };
         Some(source)
@@ -636,8 +643,55 @@ impl Theme {
         visuals.widgets.hovered.corner_radius = self.metrics.rounding.into();
         visuals.widgets.active.corner_radius = self.metrics.rounding.into();
         visuals.widgets.open.corner_radius = self.metrics.rounding.into();
+        if self.id == "phantom" {
+            self.apply_phantom(&mut visuals);
+        }
         context.set_visuals(visuals);
         crate::app::dress(self, context);
+    }
+}
+
+impl Theme {
+    /// Noir-comic geometry: square corners, hard 1-2 px contours, selections and
+    /// active controls filled with the accent under white text.
+    fn apply_phantom(&self, visuals: &mut egui::Visuals) {
+        let border = self.palette.border();
+        let accent = self.palette.accent();
+        let hover = Color32::from_rgb(0xff, 0x1f, 0x33);
+        let white = Color32::WHITE;
+        let zero = egui::CornerRadius::ZERO;
+        // Text on accent fills must stay white, so no global text override.
+        visuals.override_text_color = None;
+        visuals.selection.bg_fill = accent;
+        visuals.selection.stroke = egui::Stroke::new(1.0, white);
+        visuals.window_corner_radius = zero;
+        visuals.menu_corner_radius = zero;
+        visuals.window_stroke = egui::Stroke::new(2.0, border);
+        visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, border);
+        visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0, self.palette.text());
+        visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, border);
+        visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, self.palette.text());
+        let hot = [
+            (&mut visuals.widgets.hovered, hover, 2.0),
+            (&mut visuals.widgets.active, accent, 2.0),
+            (&mut visuals.widgets.open, accent, 2.0),
+        ];
+        for (widget, fill, width) in hot {
+            widget.bg_fill = fill;
+            widget.weak_bg_fill = fill;
+            widget.bg_stroke =
+                egui::Stroke::new(width, if self.is_dark() { white } else { border });
+            widget.fg_stroke = egui::Stroke::new(1.5, white);
+        }
+        for widget in [
+            &mut visuals.widgets.noninteractive,
+            &mut visuals.widgets.inactive,
+            &mut visuals.widgets.hovered,
+            &mut visuals.widgets.active,
+            &mut visuals.widgets.open,
+        ] {
+            widget.corner_radius = zero;
+        }
     }
 }
 
@@ -877,10 +931,59 @@ mod tests {
 
     #[test]
     fn only_released_looks_are_offered_and_all_are_bundled() {
-        assert_eq!(RELEASED_IDS, &["win10", "xp-luna", "macos"]);
+        assert_eq!(RELEASED_IDS, &["win10", "xp-luna", "macos", "phantom"]);
         for id in RELEASED_IDS {
             assert!(BUILTIN_IDS.contains(id));
             assert!(Theme::builtin(id).is_some());
+        }
+    }
+
+    #[test]
+    fn phantom_names_and_palettes_follow_the_spec() {
+        for name in ["phantom", "Noir", "noir_comic", "Noir Comic"] {
+            assert_eq!(ricebowl_id(name), Some("phantom"));
+        }
+        let light = Theme::builtin("phantom").unwrap();
+        assert_eq!(light.name, "Phantom");
+        assert_eq!(light.metrics.rounding, 0);
+        assert_eq!(light.palette.background(), parse_color("#f5f5f5").unwrap());
+        assert_eq!(light.palette.panel(), parse_color("#ffffff").unwrap());
+        assert_eq!(light.palette.border(), parse_color("#0a0a0c").unwrap());
+        assert_eq!(light.palette.accent(), parse_color("#d90416").unwrap());
+        assert_eq!(light.palette.text(), parse_color("#0a0a0c").unwrap());
+        assert_eq!(light.palette.muted(), parse_color("#4a4a52").unwrap());
+        assert!(!light.is_dark());
+        let dark = dark_palette("phantom").unwrap();
+        assert_eq!(dark.background, "#0a0a0c");
+        assert_eq!(dark.panel, "#141418");
+        assert_eq!(dark.border, "#ffffff");
+        assert_eq!(dark.accent, "#d90416");
+        assert_eq!(dark.muted, "#b8b8c0");
+        assert_eq!(dark.selection, dark.accent);
+    }
+
+    #[test]
+    fn phantom_visuals_are_square_and_accented() {
+        for theme in [Theme::builtin("phantom").unwrap(), {
+            let mut theme = Theme::builtin("phantom").unwrap();
+            theme.palette = dark_palette("phantom").unwrap();
+            theme
+        }] {
+            let context = egui::Context::default();
+            theme.apply(&context);
+            let visuals = context.global_style().visuals.clone();
+            let zero = egui::CornerRadius::ZERO;
+            assert_eq!(visuals.window_corner_radius, zero);
+            assert_eq!(visuals.menu_corner_radius, zero);
+            assert_eq!(visuals.widgets.inactive.corner_radius, zero);
+            assert_eq!(visuals.widgets.active.corner_radius, zero);
+            assert_eq!(visuals.selection.bg_fill, theme.palette.accent());
+            assert_eq!(visuals.widgets.active.bg_fill, theme.palette.accent());
+            assert_eq!(visuals.widgets.active.fg_stroke.color, Color32::WHITE);
+            assert_eq!(
+                visuals.widgets.hovered.bg_fill,
+                Color32::from_rgb(0xff, 0x1f, 0x33)
+            );
         }
     }
 

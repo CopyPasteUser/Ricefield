@@ -1,0 +1,30 @@
+id = "phantom"
+name = "Phantom"
+layout = "modern"
+schema_version = 1
+[palette]
+background = "#f5f5f5"
+chrome = "#ffffff"
+panel = "#ffffff"
+sidebar = "#f5f5f5"
+text = "#0a0a0c"
+muted = "#4a4a52"
+accent = "#d90416"
+selection = "#d90416"
+border = "#0a0a0c"
+folder = "#d90416"
+file = "#4a4a52"
+[metrics]
+rounding = 0
+row_height = 32
+tile_width = 130
+sidebar_width = 224
+icon_size = 26
+
+[shell]
+kind = "modern"
+top = ["tabs", "navigation"]
+
+[shell.sidebar]
+sections = ["places", "favorites", "volumes"]
+width = 224

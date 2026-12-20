@@ -1,4 +1,5 @@
 use crate::{
+    active_recipe,
     aqua::{self, AquaAction, AquaContext},
     archive,
     chromeos::{self, FilesAction, FilesContext, FilesNavIcon},
@@ -98,7 +99,7 @@ impl Startup {
             .as_deref()
             .and_then(|file| Theme::from_file(file).ok())
         {
-            theme = profile;
+            theme = reconcile_with_live_rice(profile, active_recipe::live_theme_id());
             status = None;
         }
         Self {
@@ -121,12 +122,37 @@ impl Startup {
     }
 }
 
-/// RiceBowl names its rice to every program it starts.
+/// RiceBowl names its rice to every program it starts. Order: explicit
+/// `RICEBOWL_RICE`/`RICEBOWL_THEME`, the live `.active-recipe` selection, then
+/// the (possibly stale) `RICEBOWL_DE_RECIPE`. The session profile file sits
+/// between the last two and is handled by the caller.
 fn session_theme_id() -> Option<String> {
+    session_theme_id_from(|key| std::env::var(key).ok(), active_recipe::read_active)
+}
+
+fn session_theme_id_from(
+    env: impl Fn(&str) -> Option<String>,
+    read: impl Fn(&Path) -> Option<String>,
+) -> Option<String> {
     ["RICEBOWL_RICE", "RICEBOWL_THEME"]
         .into_iter()
-        .find_map(|key| crate::theme::ricebowl_id(&std::env::var(key).ok()?))
+        .find_map(|key| crate::theme::ricebowl_id(&env(key)?))
+        .or_else(|| active_recipe::live_theme_id_from(&env, read))
+        .or_else(|| {
+            let recipe = env("RICEBOWL_DE_RECIPE")?;
+            crate::theme::ricebowl_id(&recipe).or_else(|| active_recipe::theme_for_recipe(&recipe))
+        })
         .map(str::to_owned)
+}
+
+/// A session profile only decorates the look the live selection names: a
+/// profile for another base look (stale, or Phantom's colour handoff) yields
+/// to the bundled look of the live rice.
+fn reconcile_with_live_rice(theme: Theme, live: Option<&'static str>) -> Theme {
+    match live {
+        Some(id) if theme.id != id => Theme::builtin(id).unwrap_or(theme),
+        _ => theme,
+    }
 }
 
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(350);
@@ -2083,6 +2109,7 @@ pub struct Explorer {
     theme_watch_path: Option<PathBuf>,
     theme_watcher: Option<theme_events::Watcher>,
     scheme_watcher: Option<crate::system_scheme::Watcher>,
+    window_focused: bool,
     theme_reload_sender: Sender<ThemeReloadResult>,
     theme_reload_receiver: Receiver<ThemeReloadResult>,
     theme_reload_generation: u64,
@@ -2386,6 +2413,7 @@ impl Explorer {
             theme_watch_path: None,
             theme_watcher: None,
             scheme_watcher: None,
+            window_focused: true,
             theme_reload_sender,
             theme_reload_receiver,
             theme_reload_generation: 0,
@@ -4971,6 +4999,11 @@ impl Explorer {
             self.status.take_if(|(text, _)| text == LOADING_THEME);
             match message.theme {
                 Ok(Some(theme)) => {
+                    let theme = if self.follows_session_profile() {
+                        reconcile_with_live_rice(theme, active_recipe::live_theme_id())
+                    } else {
+                        theme
+                    };
                     self.theme = theme;
                     self.theme.apply(context);
                     if self.native_skin().is_none() {
@@ -7301,7 +7334,9 @@ impl Explorer {
         let watcher = self
             .scheme_watcher
             .get_or_insert_with(|| crate::system_scheme::Watcher::start(context.clone()));
-        if watcher.take_change().is_none() {
+        let scheme_changed = watcher.take_change().is_some();
+        self.follow_active_recipe(context, scheme_changed);
+        if !scheme_changed {
             return;
         }
         if self.theme_file.is_some() {
@@ -7317,6 +7352,38 @@ impl Explorer {
         if let Some(theme) = Theme::builtin(&id) {
             self.theme = theme;
             self.theme.apply(context);
+        }
+    }
+
+    /// True while the look is RiceBowl's session profile (or the bundled look
+    /// of the running rice) rather than something the user fixed.
+    fn follows_session_profile(&self) -> bool {
+        self.config.follow_rice
+            && (self.theme_file.is_none() || self.theme_file == native::menus::session_profile())
+    }
+
+    /// Re-read the live rice selection. Called on start-up-adjacent events only
+    /// (window focus gained, desktop colour scheme change), never on a timer.
+    fn follow_active_recipe(&mut self, context: &egui::Context, scheme_changed: bool) {
+        let focused = context.input(|input| input.viewport().focused.unwrap_or(input.focused));
+        let gained = focused && !self.window_focused;
+        self.window_focused = focused;
+        if !(gained || scheme_changed) || !self.follows_session_profile() {
+            return;
+        }
+        let Some(live) = active_recipe::live_theme_id() else {
+            return;
+        };
+        if self.theme.id == live {
+            return;
+        }
+        if self.theme_file.is_some() {
+            // The profile reload applies the live look (and its accent).
+            self.reload_theme_file(context, true);
+        } else if let Some(theme) = Theme::builtin(live) {
+            self.theme = theme;
+            self.theme.apply(context);
+            context.request_repaint();
         }
     }
 
@@ -15974,6 +16041,70 @@ impl eframe::App for Explorer {
 
 #[cfg(test)]
 mod tests {
+    use super::{reconcile_with_live_rice, session_theme_id_from};
+    use crate::theme::Theme;
+
+    fn fake_env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+        move |key| {
+            pairs
+                .iter()
+                .find(|(name, _)| *name == key)
+                .map(|(_, value)| (*value).to_owned())
+        }
+    }
+
+    #[test]
+    fn live_rice_selection_precedence() {
+        let home = ("HOME", "/home/fake");
+        let file = |recipe: &'static str| move |_: &Path| Some(recipe.to_owned());
+        // The live file beats a stale recipe variable.
+        let stale = [home, ("RICEBOWL_DE_RECIPE", "win10")];
+        assert_eq!(
+            session_theme_id_from(fake_env(&stale), file("phantom")).as_deref(),
+            Some("phantom")
+        );
+        for (recipe, id) in [
+            ("win10", "win10"),
+            ("xp-luna-columns", "xp-luna"),
+            ("meridian", "macos"),
+        ] {
+            assert_eq!(
+                session_theme_id_from(fake_env(&stale), file(recipe)).as_deref(),
+                Some(id)
+            );
+        }
+        // An explicit variable beats the file.
+        let explicit = [home, ("RICEBOWL_RICE", "windows7")];
+        assert_eq!(
+            session_theme_id_from(fake_env(&explicit), file("phantom")).as_deref(),
+            Some("win7")
+        );
+        // No usable file: fall back to the recipe variable, including phantom.
+        let none = |_: &Path| None;
+        let fallback = [home, ("RICEBOWL_DE_RECIPE", "phantom")];
+        assert_eq!(
+            session_theme_id_from(fake_env(&fallback), none).as_deref(),
+            Some("phantom")
+        );
+        assert_eq!(session_theme_id_from(fake_env(&[home]), none), None);
+    }
+
+    #[test]
+    fn live_rice_beats_a_stale_profile_base_look() {
+        // Phantom's profile names win7 as its base look.
+        let profile = Theme::builtin("win7").unwrap();
+        assert_eq!(
+            reconcile_with_live_rice(profile, Some("phantom")).id,
+            "phantom"
+        );
+        let matching = Theme::builtin("win10").unwrap();
+        assert_eq!(
+            reconcile_with_live_rice(matching, Some("win10")).id,
+            "win10"
+        );
+        let unknown = Theme::builtin("win7").unwrap();
+        assert_eq!(reconcile_with_live_rice(unknown, None).id, "win7");
+    }
     use super::{
         Action, CLIPBOARD_WAIT, Clipboard, Dialog, Explorer, FileCellLayout, ItemCounts,
         MarqueeSelection, NameMode, PasteMode, PendingPaste, PropertyResult, PropertySnapshot, Tab,
