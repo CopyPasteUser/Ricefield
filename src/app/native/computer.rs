@@ -705,8 +705,38 @@ impl Explorer {
     }
 }
 
-/// Distinct Noir-Comic geometric glyph per Computer page entry kind.
+/// Distinct Noir-Comic icon for each Computer page entry kind, drawn
+/// exclusively from the 48-icon Phantom pack when available.
 fn paint_phantom_computer_icon(painter: &egui::Painter, icon: Rect, picture: &str) {
+    let p = picture.to_ascii_lowercase();
+    let sheet_name = if p.contains("removable") || p.contains("usb") {
+        "app_store.png"
+    } else if p.contains("network") || p.contains("server") {
+        "app_browser.png"
+    } else if p.contains("drive") || p.contains("disk") {
+        "app_file_manager.png"
+    } else if p.contains("trash") || p.contains("bin") {
+        "app_trash_empty.png"
+    } else if p.contains("home") {
+        "app_home.png"
+    } else if p.contains("doc") {
+        "folder_documents.png"
+    } else if p.contains("down") {
+        "folder_downloads.png"
+    } else if p.contains("music") || p.contains("audio") {
+        "folder_music.png"
+    } else if p.contains("pic") || p.contains("image") {
+        "folder_pictures.png"
+    } else if p.contains("vid") || p.contains("movie") {
+        "folder_videos.png"
+    } else if p.contains("code") || p.contains("dev") {
+        "folder_code.png"
+    } else {
+        "folder_default.png"
+    };
+    if super::phantom::draw_sheet_icon(painter, icon, sheet_name) {
+        return;
+    }
     let ink = Color32::from_rgb(0x0a, 0x0a, 0x0c);
     let crimson = Color32::from_rgb(0xd9, 0x04, 0x16);
     let white = Color32::WHITE;

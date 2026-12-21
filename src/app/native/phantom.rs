@@ -256,6 +256,73 @@ fn quad(a: Pos2, b: Pos2) -> Vec<Pos2> {
     vec![a, pos2(b.x, a.y), b, pos2(a.x, b.y)]
 }
 
+/// Load a PNG strictly from the Phantom 48-icon pack (`assets/icons/phantom/`).
+pub(super) fn draw_sheet_icon(painter: &Painter, area: Rect, name: &str) -> bool {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+
+    static CACHE: OnceLock<Mutex<HashMap<String, Option<egui::TextureHandle>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = match cache.lock() {
+        Ok(g) => g,
+        Err(_) => return false,
+    };
+    let tex = if let Some(existing) = guard.get(name) {
+        existing.clone()
+    } else {
+        let candidates = [
+            std::path::PathBuf::from("/usr/lib/ricebowl-wayland/assets/icons/phantom").join(name),
+            std::path::PathBuf::from("/home/simon/Ricebowl/assets/icons/phantom").join(name),
+        ];
+        let loaded = candidates
+            .into_iter()
+            .find(|p| p.is_file())
+            .and_then(|p| image::open(p).ok())
+            .map(|img| {
+                let rgba = img.to_rgba8();
+                let size = [rgba.width() as usize, rgba.height() as usize];
+                let color_image = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+                painter.ctx().load_texture(
+                    format!("phantom-icon-{name}"),
+                    color_image,
+                    egui::TextureOptions::LINEAR,
+                )
+            });
+        guard.insert(name.to_owned(), loaded.clone());
+        loaded
+    };
+    drop(guard);
+    if let Some(handle) = tex {
+        let side = area.width().min(area.height());
+        let square = Rect::from_center_size(area.center(), vec2(side, side));
+        painter.image(
+            handle.id(),
+            square,
+            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+            Color32::WHITE,
+        );
+        return true;
+    }
+    false
+}
+
+fn sheet_name_for_picture(kind: Picture) -> &'static str {
+    match kind {
+        Picture::Folder(Glyph::Photo) => "folder_pictures.png",
+        Picture::Folder(Glyph::Note) => "folder_music.png",
+        Picture::Folder(Glyph::Film) => "folder_videos.png",
+        Picture::Folder(Glyph::Code) => "folder_code.png",
+        Picture::Folder(Glyph::Star) => "folder_default.png",
+        Picture::Photo => "file_png.png",
+        Picture::Cassette => "file_mp3.png",
+        Picture::Clip => "file_mp4.png",
+        Picture::Papers => "file_pdf.png",
+        Picture::Notepad => "file_txt.png",
+        Picture::Box => "file_zip.png",
+        Picture::Sheet => "file_conf.png",
+    }
+}
+
 /// Comic picture of a folder or file inside `area`; `faded` for cut and
 /// hidden entries.
 pub(super) fn entry_icon(painter: &Painter, area: Rect, kind: Picture, symlink: bool, faded: bool) {
@@ -266,10 +333,12 @@ pub(super) fn entry_icon(painter: &Painter, area: Rect, kind: Picture, symlink: 
     let side = area.width().min(area.height());
     let square = Rect::from_center_size(area.center(), vec2(side, side));
     let at = |u: f32, v: f32| pos2(square.left() + u * side, square.top() + v * side);
-    if side >= 40.0 {
-        rich_icon(&painter, side, &at, kind);
-    } else {
-        simple_icon(&painter, side, &at, kind);
+    if !draw_sheet_icon(&painter, area, sheet_name_for_picture(kind)) {
+        if side >= 40.0 {
+            rich_icon(&painter, side, &at, kind);
+        } else {
+            simple_icon(&painter, side, &at, kind);
+        }
     }
     let line = (side / 28.0).clamp(1.0, 3.0);
     if symlink {
