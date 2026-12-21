@@ -365,6 +365,9 @@ fn font_files(skin: Option<Skin>) -> (&'static [&'static str], &'static [&'stati
                 "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
             ],
             &[
+                "/usr/share/fonts/truetype/ricebowl-phantom/Anton-Regular.ttf",
+                "/usr/lib/ricebowl-wayland/assets/fonts/phantom/Anton-Regular.ttf",
+                "/home/simon/Ricebowl/assets/fonts/phantom/Anton-Regular.ttf",
                 "/usr/share/fonts/opentype/inter/Inter-ExtraBold.otf",
                 "/usr/share/fonts/truetype/inter/Inter-ExtraBold.ttf",
                 "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",

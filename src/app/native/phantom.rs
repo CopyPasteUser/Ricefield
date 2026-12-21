@@ -306,6 +306,35 @@ pub(super) fn draw_sheet_icon(painter: &Painter, area: Rect, name: &str) -> bool
     false
 }
 
+fn sheet_name_for_glyph(glyph: &str) -> &'static str {
+    let g = glyph.to_ascii_lowercase();
+    if g.contains("home") || g.contains("desktop") {
+        "app_home.png"
+    } else if g.contains("document") {
+        "folder_documents.png"
+    } else if g.contains("download") {
+        "folder_downloads.png"
+    } else if g.contains("picture") || g.contains("image") {
+        "folder_pictures.png"
+    } else if g.contains("music") || g.contains("audio") {
+        "folder_music.png"
+    } else if g.contains("video") {
+        "folder_videos.png"
+    } else if g.contains("trash") || g.contains("bin") {
+        "app_trash_empty.png"
+    } else if g.contains("computer") || g.contains("monitor") {
+        "app_sys_monitor.png"
+    } else if g.contains("external") || g.contains("usb") || g.contains("removable") {
+        "app_store.png"
+    } else if g.contains("server") || g.contains("network") {
+        "app_browser.png"
+    } else if g.contains("drive") || g.contains("disk") {
+        "app_file_manager.png"
+    } else {
+        "folder_default.png"
+    }
+}
+
 fn sheet_name_for_picture(kind: Picture) -> &'static str {
     match kind {
         Picture::Folder(Glyph::Photo) => "folder_pictures.png",
@@ -1596,12 +1625,15 @@ impl Explorer {
         if response.has_focus() {
             focus_ring(&painter, rect, SKEW);
         }
-        shell_art::paint(
-            &painter,
-            glyph,
-            Rect::from_center_size(pos2(rect.left() + 24.0, rect.center().y), vec2(18.0, 18.0)),
-            Color32::from_white_alpha((255.0 * opacity) as u8),
-        );
+        let icon_rect = Rect::from_center_size(pos2(rect.left() + 24.0, rect.center().y), vec2(20.0, 20.0));
+        if !draw_sheet_icon(&painter, icon_rect, sheet_name_for_glyph(glyph)) {
+            shell_art::paint(
+                &painter,
+                glyph,
+                icon_rect,
+                Color32::from_white_alpha((255.0 * opacity) as u8),
+            );
+        }
         text(
             &painter,
             pos2(rect.left() + 40.0, rect.center().y),
