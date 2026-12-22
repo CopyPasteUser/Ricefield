@@ -846,7 +846,11 @@ fn paint_phantom_computer_icon(painter: &egui::Painter, icon: Rect, picture: &st
                 pos2(page.right(), page.top() + 6.0),
                 pos2(page.right() - 6.0, page.top() + 6.0),
             ];
-            painter.add(egui::Shape::convex_polygon(fold, crimson, egui::Stroke::NONE));
+            painter.add(egui::Shape::convex_polygon(
+                fold,
+                crimson,
+                egui::Stroke::NONE,
+            ));
             for dy in [-3.0, 1.5, 6.0] {
                 painter.line_segment(
                     [

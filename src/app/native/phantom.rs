@@ -306,35 +306,6 @@ pub(super) fn draw_sheet_icon(painter: &Painter, area: Rect, name: &str) -> bool
     false
 }
 
-fn sheet_name_for_glyph(glyph: &str) -> &'static str {
-    let g = glyph.to_ascii_lowercase();
-    if g.contains("home") || g.contains("desktop") {
-        "app_home.png"
-    } else if g.contains("document") {
-        "folder_documents.png"
-    } else if g.contains("download") {
-        "folder_downloads.png"
-    } else if g.contains("picture") || g.contains("image") {
-        "folder_pictures.png"
-    } else if g.contains("music") || g.contains("audio") {
-        "folder_music.png"
-    } else if g.contains("video") {
-        "folder_videos.png"
-    } else if g.contains("trash") || g.contains("bin") {
-        "app_trash_empty.png"
-    } else if g.contains("computer") || g.contains("monitor") {
-        "app_sys_monitor.png"
-    } else if g.contains("external") || g.contains("usb") || g.contains("removable") {
-        "app_store.png"
-    } else if g.contains("server") || g.contains("network") {
-        "app_browser.png"
-    } else if g.contains("drive") || g.contains("disk") {
-        "app_file_manager.png"
-    } else {
-        "folder_default.png"
-    }
-}
-
 fn sheet_name_for_picture(kind: Picture) -> &'static str {
     match kind {
         Picture::Folder(Glyph::Photo) => "folder_pictures.png",
@@ -835,17 +806,17 @@ impl Explorer {
         shell_art::paint(
             &painter,
             &row.glyph,
-            Rect::from_center_size(pos2(banner.left() + 28.0, middle), vec2(16.0, 16.0)),
+            Rect::from_center_size(pos2(banner.left() + 28.0, middle), vec2(18.0, 18.0)),
             WHITE,
         );
         text(
             &painter,
-            pos2(banner.left() + 46.0, middle),
+            pos2(banner.left() + 48.0, middle),
             Align2::LEFT_CENTER,
             &row.label,
-            FontId::new(13.0, bold_family()),
+            FontId::proportional(13.0),
             WHITE,
-            banner.width() - 46.0 - 44.0,
+            banner.width() - 48.0 - 44.0,
         );
         rimmed_star(&painter, pos2(banner.right() - 20.0, middle), 11.0);
     }
@@ -918,8 +889,8 @@ impl Explorer {
         // The black tab with the title reaches over the top edge of the window.
         let folder = caps(&self.current_title(look));
         let big = FontId::new(26.0, bold_family());
-        let lead = "RICEFIELD //";
-        let badge_room = 90.0;
+        let lead = "ICEFIELD //";
+        let badge_room = 104.0;
         let limit = (right - rect.left() - 24.0).max(120.0);
         let lead_width = text_width(&painter, lead, big.clone());
         let folder_width = text_width(&painter, &folder, big.clone());
@@ -928,25 +899,34 @@ impl Explorer {
             pos2(rect.left(), rect.top()),
             pos2(rect.left() + wanted.min(limit), rect.bottom()),
         );
+        let mut plate = slant(tab, 18.0);
+        plate[0].x = tab.left();
         painter.add(egui::Shape::convex_polygon(
-            slant(tab, 18.0).to_vec(),
+            plate.to_vec(),
             PH_BLACK,
             Stroke::NONE,
         ));
-        let slanted_tab = slant(tab, 18.0);
-        painter.add(egui::Shape::line(
-            vec![
-                slanted_tab[3],
-                slanted_tab[0],
-                slanted_tab[1],
-                slanted_tab[2],
-            ],
-            Stroke::new(3.0, WHITE),
-        ));
-        let badge = Rect::from_min_size(pos2(tab.left() + 24.0, middle - 19.0), vec2(48.0, 38.0));
+        painter.line_segment([plate[1], plate[2]], Stroke::new(3.0, WHITE));
+        let badge = Rect::from_min_size(pos2(tab.left() + 14.0, middle - 18.0), vec2(44.0, 36.0));
         slanted(&painter, badge, 8.0, PH_RED, Stroke::new(2.0, WHITE));
         paint_star(&painter, badge.center(), 13.0, WHITE);
-        let mut x = badge.right() + 14.0;
+        let initial = pos2(badge.right() + 25.0, middle);
+        let cut_out = [(-13.0, -15.0), (12.0, -18.0), (14.0, 16.0), (-11.0, 18.0)];
+        painter.add(egui::Shape::convex_polygon(
+            cut_out.map(|(x, y)| initial + vec2(x, y)).to_vec(),
+            PH_RED,
+            Stroke::new(1.5, WHITE),
+        ));
+        text(
+            &painter,
+            initial,
+            Align2::CENTER_CENTER,
+            "R",
+            FontId::new(27.0, bold_family()),
+            WHITE,
+            30.0,
+        );
+        let mut x = initial.x + 18.0;
         let room = (tab.right() - 30.0 - x).max(0.0);
         let lead_shown = text(
             &painter,
@@ -1209,8 +1189,8 @@ impl Explorer {
             (Heading::Right, i18n::tr("Forward"), forward),
             (Heading::Up, i18n::tr("Up"), up),
         ] {
-            let area = Rect::from_min_size(pos2(x, middle - 23.0), vec2(56.0, 46.0));
-            x += 64.0;
+            let area = Rect::from_min_size(pos2(x, middle - 20.0), vec2(46.0, 40.0));
+            x += 62.0;
             let response = hot(ui, area, ("arrow", name), name, enabled).on_hover_text(name);
             let fill = if !enabled {
                 DISABLED_FILL
@@ -1625,23 +1605,20 @@ impl Explorer {
         if response.has_focus() {
             focus_ring(&painter, rect, SKEW);
         }
-        let icon_rect = Rect::from_center_size(pos2(rect.left() + 24.0, rect.center().y), vec2(20.0, 20.0));
-        if !draw_sheet_icon(&painter, icon_rect, sheet_name_for_glyph(glyph)) {
-            shell_art::paint(
-                &painter,
-                glyph,
-                icon_rect,
-                Color32::from_white_alpha((255.0 * opacity) as u8),
-            );
-        }
+        shell_art::paint(
+            &painter,
+            glyph,
+            Rect::from_center_size(pos2(rect.left() + 24.0, rect.center().y), vec2(18.0, 18.0)),
+            Color32::from_white_alpha((255.0 * opacity) as u8),
+        );
         text(
             &painter,
-            pos2(rect.left() + 40.0, rect.center().y),
+            pos2(rect.left() + 44.0, rect.center().y),
             Align2::LEFT_CENTER,
             label,
-            FontId::new(13.0, bold_family()),
+            FontId::proportional(13.0),
             WHITE.gamma_multiply(opacity),
-            rect.width() - 40.0 - SKEW,
+            rect.width() - 44.0 - SKEW,
         );
         response
     }
