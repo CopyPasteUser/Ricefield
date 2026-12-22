@@ -84,6 +84,7 @@ fn main() -> eframe::Result {
     let mut theme_file = None;
     let mut check_theme_file = None;
     let mut locations = Vec::<location::Location>::new();
+    let mut show_trash = false;
     let mut separate_window = false;
     let mut file_manager_service = false;
     let mut xwayland_dnd = false;
@@ -92,7 +93,7 @@ fn main() -> eframe::Result {
         match arg.to_str() {
             Some("--help" | "-h") => {
                 println!(
-                    "RiceField {}\nUsage: ricefield [--theme ID] [--theme-file FILE] [LOCATION ...]\n       ricefield --check-theme-file FILE\n\n--version        Show the package version\n--list-themes    Show bundled profiles\n--theme ID       Select a RiceBowl visual profile\n--theme-file FILE  Load an external editable TOML theme or RiceProfile v1\n--check-theme-file FILE  Validate an external theme/RiceProfile without opening a GUI\n--separate-window  Open a secondary window without saving its tab session\n--file-manager-service  Offer FileManager1 on the session bus (opt-in; existing owner wins)\n--file-picker  Internal bounded selection protocol for XDG FileChooser\n--xwayland-dnd  Use XWayland/XDND for incoming external file drops (requires both displays)\n--benchmark      Measure disposable 100k-entry and verified-copy fixtures\n\nLocations accept local paths, file://, smb://, sftp://, dav(s):// and mtp:// URIs. Network tabs offer read-only browsing, previews and explicit local downloads. WebDAV, SFTP and SMB offer conditional single-file uploads after server-specific atomic no-replace probes; unsupported servers fail closed and MTP writes remain disabled. Credentials belong in RiceField's connection prompt, never in command-line URIs.\n\nLocal Archive menu: browse, verify, extract selected, and create ZIP/tar.gz/tar.xz/tar.zst/7z (system libarchive required); masked password prompts and optional AES-256 ZIP creation. Encrypted 7z/RAR support depends on the system backend.\n\nKeyboard: F3 two-folder split view, Ctrl+Shift+N separate window, Ctrl+L path, Ctrl+F search, Ctrl+T/W open/close tab, Ctrl+Shift+T reopen, Ctrl+Shift+PageUp/PageDown reorder; Ctrl+C/X/V copy/cut/paste, Ctrl+Shift+D native external drag helper, F2 rename, Delete trash, Shift+Delete permanent delete, Ctrl+A select all, Ctrl+D duplicate file, Alt+Enter properties, Space preview, Ctrl+H hidden, Ctrl+R refresh.",
+                    "RiceField {}\nUsage: ricefield [--theme ID] [--theme-file FILE] [LOCATION ...]\n       ricefield --check-theme-file FILE\n\n--version        Show the package version\n--list-themes    Show bundled profiles\n--theme ID       Select a RiceBowl visual profile\n--theme-file FILE  Load an external editable TOML theme or RiceProfile v1\n--check-theme-file FILE  Validate an external theme/RiceProfile without opening a GUI\n--separate-window  Open a secondary window without saving its tab session\n--file-manager-service  Offer FileManager1 on the session bus (opt-in; existing owner wins)\n--file-picker  Internal bounded selection protocol for XDG FileChooser\n--xwayland-dnd  Use XWayland/XDND for incoming external file drops (requires both displays)\n--benchmark      Measure disposable 100k-entry and verified-copy fixtures\n\nLocations accept local paths, file://, smb://, sftp://, dav(s):// and mtp:// URIs; trash:/// opens the Trash. Network tabs offer read-only browsing, previews and explicit local downloads. WebDAV, SFTP and SMB offer conditional single-file uploads after server-specific atomic no-replace probes; unsupported servers fail closed and MTP writes remain disabled. Credentials belong in RiceField's connection prompt, never in command-line URIs.\n\nLocal Archive menu: browse, verify, extract selected, and create ZIP/tar.gz/tar.xz/tar.zst/7z (system libarchive required); masked password prompts and optional AES-256 ZIP creation. Encrypted 7z/RAR support depends on the system backend.\n\nKeyboard: F3 two-folder split view, Ctrl+Shift+N separate window, Ctrl+L path, Ctrl+F search, Ctrl+T/W open/close tab, Ctrl+Shift+T reopen, Ctrl+Shift+PageUp/PageDown reorder; Ctrl+C/X/V copy/cut/paste, Ctrl+Shift+D native external drag helper, F2 rename, Delete trash, Shift+Delete permanent delete, Ctrl+A select all, Ctrl+D duplicate file, Alt+Enter properties, Space preview, Ctrl+H hidden, Ctrl+R refresh.",
                     env!("CARGO_PKG_VERSION")
                 );
                 return Ok(());
@@ -138,6 +139,10 @@ fn main() -> eframe::Result {
             }
             Some("--") => {
                 for location in args.by_ref() {
+                    if location.to_str().is_some_and(is_trash_uri) {
+                        show_trash = true;
+                        continue;
+                    }
                     let path =
                         location_argument(location).unwrap_or_else(|error| invalid_argument(error));
                     locations.push(path);
@@ -146,6 +151,7 @@ fn main() -> eframe::Result {
             Some(value) if value.starts_with('-') => {
                 invalid_argument("Unknown option; see --help");
             }
+            Some(value) if is_trash_uri(value) => show_trash = true,
             _ => {
                 let path = location_argument(arg).unwrap_or_else(|error| invalid_argument(error));
                 locations.push(path);
@@ -156,6 +162,7 @@ fn main() -> eframe::Result {
         if selected_theme.is_some()
             || theme_file.is_some()
             || !locations.is_empty()
+            || show_trash
             || separate_window
             || file_manager_service
             || xwayland_dnd
@@ -207,20 +214,40 @@ fn main() -> eframe::Result {
         "RiceField",
         options,
         Box::new(move |creation| {
-            Ok(Box::new(app::Explorer::new(
+            let mut explorer = app::Explorer::new(
                 &creation.egui_ctx,
                 startup,
                 locations,
                 separate_window,
                 file_manager_service,
-            )))
+            );
+            if show_trash {
+                explorer.open_trash_browser();
+            }
+            Ok(Box::new(explorer))
         }),
     )
+}
+
+/// The desktop's Trash icon opens `trash:///`: RiceField has its own trash
+/// browser, so only the root is meaningful and no location is created.
+fn is_trash_uri(value: &str) -> bool {
+    matches!(value, "trash:" | "trash:/" | "trash:///")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_trash_root_opens_the_trash_browser() {
+        for uri in ["trash:", "trash:/", "trash:///"] {
+            assert!(is_trash_uri(uri));
+        }
+        for uri in ["trash:///a", "trash://host", "/trash", "Trash:///x"] {
+            assert!(!is_trash_uri(uri));
+        }
+    }
 
     #[test]
     fn xwayland_drag_mode_requires_both_backend_displays() {

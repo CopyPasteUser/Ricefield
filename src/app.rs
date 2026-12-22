@@ -7865,7 +7865,7 @@ impl Explorer {
         });
     }
 
-    fn open_trash_browser(&mut self) {
+    pub(crate) fn open_trash_browser(&mut self) {
         self.dialog = Some(Dialog::TrashBrowser {
             loading: true,
             entries: Ok(Vec::new()),

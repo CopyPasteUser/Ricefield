@@ -8,6 +8,6 @@ Icon=ricefield
 Terminal=false
 Categories=System;FileManager;FileTools;
 Keywords=Files;Folders;Explorer;RiceBowl;
-MimeType=inode/directory;
+MimeType=inode/directory;x-scheme-handler/trash;
 StartupNotify=true
 StartupWMClass=RiceField
