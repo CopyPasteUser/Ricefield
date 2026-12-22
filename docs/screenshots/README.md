@@ -2,6 +2,19 @@
 
 These are unedited screenshots captured from the **running Rust/egui application** in GitHub Actions' Xvfb GUI smoke test. The fixtures contain disposable example files; the images are not renders or concept mockups. They verify rendering, not usability on a physical Linux desktop. The seven main views below include the post-network-list and distinct-file-row styling from the successful [GUI smoke run #42360627410](https://github.com/CopyPasteUser/Ricefield/actions/runs/42360627410); supplemental views were captured earlier and are kept for coverage until refreshed.
 
+## Under RiceBowl, 22 December 2026
+
+The four looks offered today, captured in an isolated headless labwc session with example files.
+
+| Windows 10 | XP Luna |
+| :---: | :---: |
+| ![RiceField in the Windows 10 look](ricebowl/windows10.png) | ![RiceField in the XP Luna look](ricebowl/luna.png) |
+| **Meridian (macOS-like)** | **Phantom** |
+| ![RiceField in the Meridian look](ricebowl/macos.png) | ![RiceField in the Phantom look](ricebowl/phantom.png) |
+
+The sections below show the earlier captures. Windows 98, Windows 7, Frutiger Aero and ChromeOS are
+no longer offered in the picker and start only with `--theme`.
+
 ## Windows 98 · Classic Explorer
 
 ![Windows 98-inspired Classic Explorer with a gray menu/toolbar and folders rail](win98.png)
