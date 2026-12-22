@@ -312,7 +312,7 @@ mod tests {
         for kind in [ShellKind::Ribbon, ShellKind::Luna, ShellKind::Finder] {
             let page = style(kind).unwrap();
             let context = egui::Context::default();
-            let _ = context.run_ui(egui::RawInput::default(), |ui| {
+            let mut output = context.run_ui(egui::RawInput::default(), |ui| {
                 let state = PageState {
                     hosts: &hosts,
                     busy: false,
@@ -330,6 +330,7 @@ mod tests {
                 );
                 assert_eq!(action, None);
             });
+            output.textures_delta.clear();
         }
     }
 }

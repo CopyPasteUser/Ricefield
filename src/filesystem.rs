@@ -2029,6 +2029,12 @@ pub fn perform_with_report(
             item.detail = update.detail;
         }
     });
+    if result.is_ok() {
+        // File timestamps only advance with the kernel tick (at most 10 ms). Let
+        // it pass before taking the Undo snapshots, or a same-size write right
+        // after this operation would carry the same ctime and go unnoticed.
+        std::thread::sleep(Duration::from_millis(10));
+    }
     let rename_undo = if result.is_ok() {
         match (action, before_rename) {
             (Action::Rename { source, name }, Some(before)) => {

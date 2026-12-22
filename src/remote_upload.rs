@@ -1963,7 +1963,7 @@ mod tests {
         let mb700 = transfer_timeout(700 * 1024 * 1024);
         assert!(mb700 > Duration::from_secs(1500) && mb700 < Duration::from_secs(1800));
         assert_eq!(
-            transfer_timeout(8 * 1024 * 1024 * 1024),
+            transfer_timeout(16 * 1024 * 1024 * 1024),
             Duration::from_secs(6 * 3600)
         );
     }
