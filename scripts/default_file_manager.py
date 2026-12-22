@@ -318,6 +318,29 @@ def activate(root: Path, changes: dict[Path, tuple[bytes, int]]) -> None:
     print("RiceField defaults activated; original settings preserved for safe restore")
 
 
+def refresh(root: Path, changes: dict[Path, tuple[bytes, int]]) -> None:
+    """Bring RiceField's own program files of an activation up to date.
+
+    The backups of the files that were there before stay as they are, so a
+    later restore still returns to the original state.
+    """
+    receipt = load_receipt(root)
+    if receipt is None or receipt.get("phase") != "applied":
+        raise RuntimeError("Nothing to update: not activated yet")
+    updated = 0
+    for item in receipt["items"]:
+        path = Path(item["path"])
+        if path not in changes:
+            continue
+        content, mode = changes[path]
+        if state_of(path) != (digest(content), mode):
+            atomic_write(path, content, mode)
+            updated += 1
+        item["new_sha"], item["new_mode"] = digest(content), mode
+    atomic_write(receipt_file(root), json.dumps(receipt, indent=2).encode(), 0o600)
+    print(f"RiceField files updated: {updated}")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("enable", "restore", "status"))

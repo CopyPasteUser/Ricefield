@@ -11,15 +11,15 @@ const NAV: f32 = 72.0;
 const ACTIONS: f32 = 46.0;
 const STATUS: f32 = 30.0;
 /// Horizontal lean of every slanted shape.
-const SKEW: f32 = 8.0;
-const WHITE: Color32 = Color32::WHITE;
+pub(crate) const SKEW: f32 = 8.0;
+pub(crate) const WHITE: Color32 = Color32::WHITE;
 const DISABLED_FILL: Color32 = rgb(0x2e2e33);
 const DISABLED_INK: Color32 = rgb(0x8a8a92);
 
 /// The row of the sidebar that shows the current folder. It is painted last,
 /// above the file area, because its banner reaches past the sidebar edge.
 #[derive(Clone, Debug)]
-pub(super) struct ActiveRow {
+pub(crate) struct ActiveRow {
     rect: Rect,
     clip: Rect,
     glyph: String,
@@ -29,7 +29,7 @@ pub(super) struct ActiveRow {
 // --- Geometry (pure, tested) -------------------------------------------------
 
 /// Parallelogram leaning to the right: the top edge is shifted by `skew`.
-pub(super) fn slant(rect: Rect, skew: f32) -> [Pos2; 4] {
+pub(crate) fn slant(rect: Rect, skew: f32) -> [Pos2; 4] {
     let skew = skew.clamp(0.0, rect.width() * 0.34);
     [
         pos2(rect.left() + skew, rect.top()),
@@ -53,7 +53,7 @@ pub(super) fn star(center: Pos2, radius: f32) -> [Pos2; 10] {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Heading {
+pub(crate) enum Heading {
     Left,
     Right,
     Up,
@@ -61,7 +61,7 @@ pub(super) enum Heading {
 
 /// A chunky arrow as two convex parts (shaft and head) that overlap, so the
 /// pair can be outlined without a line across the joint.
-pub(super) fn arrow(rect: Rect, heading: Heading) -> [Vec<Pos2>; 2] {
+pub(crate) fn arrow(rect: Rect, heading: Heading) -> [Vec<Pos2>; 2] {
     let map = |points: &[(f32, f32)]| -> Vec<Pos2> {
         points
             .iter()
@@ -129,7 +129,7 @@ fn comic(painter: &Painter, parts: &[Vec<Pos2>], fill: Color32, outline: Color32
     }
 }
 
-fn paint_star(painter: &Painter, center: Pos2, radius: f32, color: Color32) {
+pub(crate) fn paint_star(painter: &Painter, center: Pos2, radius: f32, color: Color32) {
     let points = star(center, radius);
     for tip in (0..10).step_by(2) {
         painter.add(egui::Shape::convex_polygon(
@@ -145,7 +145,7 @@ fn paint_star(painter: &Painter, center: Pos2, radius: f32, color: Color32) {
     ));
 }
 
-fn slanted(painter: &Painter, rect: Rect, skew: f32, fill: Color32, stroke: Stroke) {
+pub(crate) fn slanted(painter: &Painter, rect: Rect, skew: f32, fill: Color32, stroke: Stroke) {
     painter.add(egui::Shape::convex_polygon(
         slant(rect, skew).to_vec(),
         fill,
@@ -154,7 +154,7 @@ fn slanted(painter: &Painter, rect: Rect, skew: f32, fill: Color32, stroke: Stro
 }
 
 /// Red ring around a slanted shape that has the keyboard focus.
-fn focus_ring(painter: &Painter, rect: Rect, skew: f32) {
+pub(crate) fn focus_ring(painter: &Painter, rect: Rect, skew: f32) {
     slanted(
         painter,
         rect.expand(3.0),
@@ -165,7 +165,7 @@ fn focus_ring(painter: &Painter, rect: Rect, skew: f32) {
 }
 
 /// Text in capitals, as every heading, tab and button of Phantom is set.
-pub(super) fn caps(label: &str) -> String {
+pub(crate) fn caps(label: &str) -> String {
     label.to_uppercase()
 }
 
@@ -173,7 +173,7 @@ pub(super) fn caps(label: &str) -> String {
 
 /// Symbol on the front of a folder, picked from the folder's own name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Glyph {
+pub(crate) enum Glyph {
     Photo,
     Note,
     Film,
@@ -183,7 +183,7 @@ pub(super) enum Glyph {
 
 /// What the picture of an entry shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Picture {
+pub(crate) enum Picture {
     Folder(Glyph),
     Photo,
     Cassette,
@@ -216,7 +216,7 @@ pub(super) fn folder_glyph(name: &str) -> Glyph {
 
 /// Picture for an entry: `folder` is its name when it is a directory and
 /// `picture` the kind from `entry_picture`.
-pub(super) fn picture_for(folder: Option<&str>, picture: &str) -> Picture {
+pub(crate) fn picture_for(folder: Option<&str>, picture: &str) -> Picture {
     if let Some(name) = folder {
         return Picture::Folder(folder_glyph(name));
     }
@@ -325,7 +325,7 @@ fn sheet_name_for_picture(kind: Picture) -> &'static str {
 
 /// Comic picture of a folder or file inside `area`; `faded` for cut and
 /// hidden entries.
-pub(super) fn entry_icon(painter: &Painter, area: Rect, kind: Picture, symlink: bool, faded: bool) {
+pub(crate) fn entry_icon(painter: &Painter, area: Rect, kind: Picture, symlink: bool, faded: bool) {
     let mut painter = painter.clone();
     if faded {
         painter.multiply_opacity(0.5);
@@ -635,7 +635,7 @@ fn rich_icon(painter: &Painter, side: f32, at: &dyn Fn(f32, f32) -> Pos2, kind: 
 }
 
 /// Real thumbnails keep their pixels and get a black mat and a white frame.
-pub(super) fn framed_thumbnail(
+pub(crate) fn framed_thumbnail(
     painter: &Painter,
     texture: egui::TextureId,
     image: Rect,
@@ -662,12 +662,12 @@ pub(super) fn framed_thumbnail(
 }
 
 /// Red slanted banner behind the label of the selected entry.
-pub(super) fn selection_banner(painter: &Painter, rect: Rect) {
+pub(crate) fn selection_banner(painter: &Painter, rect: Rect) {
     slanted(painter, rect, SKEW * 0.75, PH_RED, Stroke::NONE);
 }
 
 /// Hover mark of an entry: a thin slanted red outline.
-pub(super) fn hover_outline(painter: &Painter, rect: Rect) {
+pub(crate) fn hover_outline(painter: &Painter, rect: Rect) {
     slanted(
         painter,
         rect,
@@ -680,7 +680,7 @@ pub(super) fn hover_outline(painter: &Painter, rect: Rect) {
 // --- Window --------------------------------------------------------------------
 
 /// Darker red dots that fade in towards the right of a red band.
-fn halftone(painter: &Painter, area: Rect) {
+pub(crate) fn halftone(painter: &Painter, area: Rect) {
     let dots = rgb(0x9e0310);
     let step = 9.0;
     let columns = (area.width() / step) as usize;
@@ -706,9 +706,325 @@ fn halftone(painter: &Painter, area: Rect) {
 }
 
 /// White star with a black rim, as the small marks of the mockup.
-fn rimmed_star(painter: &Painter, center: Pos2, radius: f32) {
+pub(crate) fn rimmed_star(painter: &Painter, center: Pos2, radius: f32) {
     paint_star(painter, center, radius + 3.0, PH_BLACK);
     paint_star(painter, center, radius, WHITE);
+}
+
+/// The banner of the active sidebar row, above everything of the page.
+pub(crate) fn active_banner(ui: &Ui, row: &ActiveRow) {
+    let painter = ui
+        .ctx()
+        .layer_painter(egui::LayerId::new(
+            egui::Order::Background,
+            egui::Id::unique("ph_active_row"),
+        ))
+        .with_clip_rect(row.clip);
+    let banner = Rect::from_min_max(
+        pos2(row.rect.left() - 4.0, row.rect.top() - 2.0),
+        pos2(row.rect.right() + 40.0, row.rect.bottom() + 2.0),
+    );
+    slanted(&painter, banner, SKEW, PH_RED, Stroke::new(2.0, WHITE));
+    let middle = banner.center().y;
+    shell_art::paint(
+        &painter,
+        &row.glyph,
+        Rect::from_center_size(pos2(banner.left() + 28.0, middle), vec2(18.0, 18.0)),
+        WHITE,
+    );
+    text(
+        &painter,
+        pos2(banner.left() + 48.0, middle),
+        Align2::LEFT_CENTER,
+        &row.label,
+        FontId::proportional(13.0),
+        WHITE,
+        banner.width() - 48.0 - 44.0,
+    );
+    rimmed_star(&painter, pos2(banner.right() - 20.0, middle), 11.0);
+}
+
+/// Red slanted bar above a group of sidebar rows.
+pub(crate) fn side_heading(ui: &mut Ui, title: &str) {
+    let (slot, _) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::hover());
+    let label = caps(title);
+    let font = FontId::new(13.0, bold_family());
+    let wide = text_width(ui.painter(), &label, font.clone()) + 56.0;
+    // Flush with the left edge of the window, leaning to the right.
+    let bar = Rect::from_min_max(
+        pos2(slot.left(), slot.top() + 4.0),
+        pos2(
+            (slot.left() + wide).min(slot.right() - 8.0),
+            slot.bottom() - 4.0,
+        ),
+    );
+    let corners = slant(bar, 16.0);
+    ui.painter().add(egui::Shape::convex_polygon(
+        vec![
+            corners[0] - vec2(16.0, 0.0),
+            corners[1],
+            corners[2],
+            corners[3],
+        ],
+        PH_RED,
+        Stroke::NONE,
+    ));
+    text(
+        ui.painter(),
+        pos2(bar.left() + 16.0, bar.center().y),
+        Align2::LEFT_CENTER,
+        &label,
+        font,
+        WHITE,
+        bar.width() - 16.0 - 28.0,
+    );
+}
+
+/// One place in the sidebar. The current one only notes its position in
+/// `active`; `active_banner` paints it above the page.
+pub(crate) fn side_row(
+    ui: &mut Ui,
+    active: &mut Option<ActiveRow>,
+    glyph: &str,
+    label: &str,
+    selected: bool,
+    opacity: f32,
+) -> Response {
+    let (slot, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
+    let rect = Rect::from_min_max(
+        pos2(slot.left() + 4.0, slot.top() + 1.0),
+        pos2(slot.right() - 14.0, slot.bottom() - 1.0),
+    );
+    let response = hot(ui, rect, ("side", glyph, label), label, true);
+    let painter = ui.painter().clone();
+    if selected {
+        let clip = ui.clip_rect();
+        *active = Some(ActiveRow {
+            rect,
+            clip: Rect::from_min_max(clip.min, pos2(clip.max.x + 50.0, clip.max.y)),
+            glyph: glyph.to_owned(),
+            label: label.to_owned(),
+        });
+        return response;
+    }
+    if response.hovered() {
+        slanted(
+            &painter,
+            rect,
+            SKEW,
+            Color32::TRANSPARENT,
+            Stroke::new(2.0, PH_RED_HOVER),
+        );
+    }
+    if response.has_focus() {
+        focus_ring(&painter, rect, SKEW);
+    }
+    shell_art::paint(
+        &painter,
+        glyph,
+        Rect::from_center_size(pos2(rect.left() + 24.0, rect.center().y), vec2(18.0, 18.0)),
+        Color32::from_white_alpha((255.0 * opacity) as u8),
+    );
+    text(
+        &painter,
+        pos2(rect.left() + 44.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(13.0),
+        WHITE.gamma_multiply(opacity),
+        rect.width() - 44.0 - SKEW,
+    );
+    response
+}
+
+/// Thick comic arrow for back, forward and up.
+pub(crate) fn arrow_button(
+    ui: &Ui,
+    area: Rect,
+    heading: Heading,
+    name: &str,
+    enabled: bool,
+) -> Response {
+    let painter = ui.painter();
+    let response = hot(ui, area, ("arrow", name), name, enabled).on_hover_text(name);
+    let fill = if !enabled {
+        DISABLED_FILL
+    } else if response.hovered() {
+        PH_RED_HOVER
+    } else {
+        PH_RED
+    };
+    if response.has_focus() {
+        comic(
+            painter,
+            &arrow(area.expand(4.0), heading),
+            Color32::TRANSPARENT,
+            WHITE,
+            4.0,
+        );
+    }
+    // Thick black rim under a white one, filled red.
+    comic(
+        painter,
+        &arrow(area, heading),
+        Color32::TRANSPARENT,
+        PH_BLACK,
+        4.0,
+    );
+    comic(painter, &arrow(area, heading), fill, WHITE, 2.0);
+    response
+}
+
+/// Slanted button with a hard shadow: white on black when `dark`, else black
+/// on white.
+pub(crate) fn action_button(
+    ui: &Ui,
+    area: Rect,
+    id: &str,
+    label: &str,
+    enabled: bool,
+    dark: bool,
+    skew: f32,
+) -> Response {
+    let painter = ui.painter();
+    let response = hot(ui, area, ("action", id), label, enabled).on_hover_text(label);
+    let lit = enabled && (response.hovered() || response.is_pointer_button_down_on());
+    let (fill, line, ink) = match (enabled, lit, dark) {
+        (false, _, true) => (DISABLED_FILL, DISABLED_INK, DISABLED_INK),
+        (false, _, false) => (rgb(0xdcdce0), PH_BLACK, rgb(0x6a6a72)),
+        (true, true, true) => (PH_RED_HOVER, WHITE, WHITE),
+        (true, true, false) => (PH_RED_HOVER, PH_BLACK, WHITE),
+        (true, false, true) => (PH_BLACK, WHITE, WHITE),
+        (true, false, false) => (WHITE, PH_BLACK, PH_BLACK),
+    };
+    // Hard black shadow, then the button.
+    slanted(
+        painter,
+        area.translate(vec2(4.0, 4.0)),
+        skew,
+        PH_BLACK,
+        Stroke::NONE,
+    );
+    slanted(
+        painter,
+        area,
+        skew,
+        fill,
+        Stroke::new(if dark { 2.0 } else { 3.0 }, line),
+    );
+    if response.has_focus() {
+        slanted(
+            painter,
+            area.expand(3.0),
+            skew,
+            Color32::TRANSPARENT,
+            Stroke::new(2.0, WHITE),
+        );
+        slanted(
+            painter,
+            area.expand(5.0),
+            skew,
+            Color32::TRANSPARENT,
+            Stroke::new(2.0, PH_BLACK),
+        );
+    }
+    text(
+        painter,
+        area.center(),
+        Align2::CENTER_CENTER,
+        &caps(label),
+        FontId::new(12.5, bold_family()),
+        ink,
+        area.width() - skew * 2.0 - 8.0,
+    );
+    response
+}
+
+/// The black plate of the title bar: star badge, an optional cut-out first
+/// letter, the white `lead` and the red `tail`.
+pub(crate) fn title_plate(
+    painter: &Painter,
+    rect: Rect,
+    limit: f32,
+    initial: Option<&str>,
+    lead: &str,
+    tail: &str,
+) {
+    let middle = rect.center().y;
+    let folder = caps(tail);
+    let big = FontId::new(26.0, bold_family());
+    let badge_room = if initial.is_some() { 104.0 } else { 74.0 };
+    let lead_width = text_width(painter, lead, big.clone());
+    let folder_width = text_width(painter, &folder, big.clone());
+    let wanted = badge_room + lead_width + 10.0 + folder_width + 50.0;
+    let tab = Rect::from_min_max(
+        pos2(rect.left(), rect.top()),
+        pos2(rect.left() + wanted.min(limit), rect.bottom()),
+    );
+    let mut plate = slant(tab, 18.0);
+    plate[0].x = tab.left();
+    painter.add(egui::Shape::convex_polygon(
+        plate.to_vec(),
+        PH_BLACK,
+        Stroke::NONE,
+    ));
+    painter.line_segment([plate[1], plate[2]], Stroke::new(3.0, WHITE));
+    let badge = Rect::from_min_size(pos2(tab.left() + 14.0, middle - 18.0), vec2(44.0, 36.0));
+    slanted(painter, badge, 8.0, PH_RED, Stroke::new(2.0, WHITE));
+    paint_star(painter, badge.center(), 13.0, WHITE);
+    let mut x = badge.right() + 14.0;
+    if let Some(letter) = initial {
+        let at = pos2(badge.right() + 25.0, middle);
+        let cut_out = [(-13.0, -15.0), (12.0, -18.0), (14.0, 16.0), (-11.0, 18.0)];
+        painter.add(egui::Shape::convex_polygon(
+            cut_out.map(|(x, y)| at + vec2(x, y)).to_vec(),
+            PH_RED,
+            Stroke::new(1.5, WHITE),
+        ));
+        text(
+            painter,
+            at,
+            Align2::CENTER_CENTER,
+            letter,
+            FontId::new(27.0, bold_family()),
+            WHITE,
+            30.0,
+        );
+        x = at.x + 18.0;
+    }
+    let room = (tab.right() - 30.0 - x).max(0.0);
+    let lead_shown = text(
+        painter,
+        pos2(x, middle),
+        Align2::LEFT_CENTER,
+        lead,
+        big.clone(),
+        WHITE,
+        room,
+    );
+    x = lead_shown.right() + 10.0;
+    let left = tab.right() - 30.0 - x;
+    if left > 30.0 {
+        text(
+            painter,
+            pos2(x, middle),
+            Align2::LEFT_CENTER,
+            &folder,
+            big,
+            PH_RED_HOVER,
+            left,
+        );
+    }
+}
+
+/// The large outlined cross that closes the window.
+pub(crate) fn cross(painter: &Painter, c: Pos2, ink: Color32) {
+    for (width, color) in [(9.0, PH_BLACK), (5.0, ink)] {
+        for side in [-1.0, 1.0] {
+            let (a, b) = (c + vec2(-12.0, -12.0 * side), c + vec2(12.0, 12.0 * side));
+            painter.line_segment([a, b], Stroke::new(width, color));
+        }
+    }
 }
 
 impl Explorer {
@@ -769,7 +1085,9 @@ impl Explorer {
             StrokeKind::Inside,
         );
         self.phantom_actions(ui, actions);
-        self.phantom_active_row(ui);
+        if let Some(row) = self.native.phantom_active.take() {
+            active_banner(ui, &row);
+        }
         if !ui.input(maximized) {
             let painter = ui.ctx().layer_painter(egui::LayerId::new(
                 egui::Order::Background,
@@ -783,42 +1101,6 @@ impl Explorer {
                 StrokeKind::Inside,
             );
         }
-    }
-
-    /// The banner of the active sidebar row, above everything of the page.
-    fn phantom_active_row(&mut self, ui: &Ui) {
-        let Some(row) = self.native.phantom_active.take() else {
-            return;
-        };
-        let painter = ui
-            .ctx()
-            .layer_painter(egui::LayerId::new(
-                egui::Order::Background,
-                egui::Id::unique("ph_active_row"),
-            ))
-            .with_clip_rect(row.clip);
-        let banner = Rect::from_min_max(
-            pos2(row.rect.left() - 4.0, row.rect.top() - 2.0),
-            pos2(row.rect.right() + 40.0, row.rect.bottom() + 2.0),
-        );
-        slanted(&painter, banner, SKEW, PH_RED, Stroke::new(2.0, WHITE));
-        let middle = banner.center().y;
-        shell_art::paint(
-            &painter,
-            &row.glyph,
-            Rect::from_center_size(pos2(banner.left() + 28.0, middle), vec2(18.0, 18.0)),
-            WHITE,
-        );
-        text(
-            &painter,
-            pos2(banner.left() + 48.0, middle),
-            Align2::LEFT_CENTER,
-            &row.label,
-            FontId::proportional(13.0),
-            WHITE,
-            banner.width() - 48.0 - 44.0,
-        );
-        rimmed_star(&painter, pos2(banner.right() - 20.0, middle), 11.0);
     }
 
     // --- Title and menu bar ---
@@ -871,85 +1153,16 @@ impl Explorer {
                     );
                     painter.rect_stroke(square, 0.0, Stroke::new(4.0, ink), StrokeKind::Middle);
                 }
-                WindowCommand::Close => {
-                    for side in [-1.0, 1.0] {
-                        let (a, b) = (c + vec2(-12.0, -12.0 * side), c + vec2(12.0, 12.0 * side));
-                        painter.line_segment([a, b], Stroke::new(9.0, PH_BLACK));
-                    }
-                    for side in [-1.0, 1.0] {
-                        let (a, b) = (c + vec2(-12.0, -12.0 * side), c + vec2(12.0, 12.0 * side));
-                        painter.line_segment([a, b], Stroke::new(5.0, ink));
-                    }
-                }
+                WindowCommand::Close => cross(&painter, c, ink),
             }
             if pressed(ui, &response) {
                 self.window_command(ui.ctx(), command);
             }
         }
         // The black tab with the title reaches over the top edge of the window.
-        let folder = caps(&self.current_title(look));
-        let big = FontId::new(26.0, bold_family());
-        let lead = "ICEFIELD //";
-        let badge_room = 104.0;
         let limit = (right - rect.left() - 24.0).max(120.0);
-        let lead_width = text_width(&painter, lead, big.clone());
-        let folder_width = text_width(&painter, &folder, big.clone());
-        let wanted = badge_room + lead_width + 10.0 + folder_width + 50.0;
-        let tab = Rect::from_min_max(
-            pos2(rect.left(), rect.top()),
-            pos2(rect.left() + wanted.min(limit), rect.bottom()),
-        );
-        let mut plate = slant(tab, 18.0);
-        plate[0].x = tab.left();
-        painter.add(egui::Shape::convex_polygon(
-            plate.to_vec(),
-            PH_BLACK,
-            Stroke::NONE,
-        ));
-        painter.line_segment([plate[1], plate[2]], Stroke::new(3.0, WHITE));
-        let badge = Rect::from_min_size(pos2(tab.left() + 14.0, middle - 18.0), vec2(44.0, 36.0));
-        slanted(&painter, badge, 8.0, PH_RED, Stroke::new(2.0, WHITE));
-        paint_star(&painter, badge.center(), 13.0, WHITE);
-        let initial = pos2(badge.right() + 25.0, middle);
-        let cut_out = [(-13.0, -15.0), (12.0, -18.0), (14.0, 16.0), (-11.0, 18.0)];
-        painter.add(egui::Shape::convex_polygon(
-            cut_out.map(|(x, y)| initial + vec2(x, y)).to_vec(),
-            PH_RED,
-            Stroke::new(1.5, WHITE),
-        ));
-        text(
-            &painter,
-            initial,
-            Align2::CENTER_CENTER,
-            "R",
-            FontId::new(27.0, bold_family()),
-            WHITE,
-            30.0,
-        );
-        let mut x = initial.x + 18.0;
-        let room = (tab.right() - 30.0 - x).max(0.0);
-        let lead_shown = text(
-            &painter,
-            pos2(x, middle),
-            Align2::LEFT_CENTER,
-            lead,
-            big.clone(),
-            WHITE,
-            room,
-        );
-        x = lead_shown.right() + 10.0;
-        let left = tab.right() - 30.0 - x;
-        if left > 30.0 {
-            text(
-                &painter,
-                pos2(x, middle),
-                Align2::LEFT_CENTER,
-                &folder,
-                big,
-                PH_RED_HOVER,
-                left,
-            );
-        }
+        let folder = self.current_title(look);
+        title_plate(&painter, rect, limit, Some("R"), "ICEFIELD //", &folder);
     }
 
     fn phantom_menu_bar(&mut self, ui: &mut Ui, look: &Look) {
@@ -1191,32 +1404,7 @@ impl Explorer {
         ] {
             let area = Rect::from_min_size(pos2(x, middle - 20.0), vec2(46.0, 40.0));
             x += 62.0;
-            let response = hot(ui, area, ("arrow", name), name, enabled).on_hover_text(name);
-            let fill = if !enabled {
-                DISABLED_FILL
-            } else if response.hovered() {
-                PH_RED_HOVER
-            } else {
-                PH_RED
-            };
-            if response.has_focus() {
-                comic(
-                    &painter,
-                    &arrow(area.expand(4.0), heading),
-                    Color32::TRANSPARENT,
-                    WHITE,
-                    4.0,
-                );
-            }
-            // Thick black rim under a white one, filled red.
-            comic(
-                &painter,
-                &arrow(area, heading),
-                Color32::TRANSPARENT,
-                PH_BLACK,
-                4.0,
-            );
-            comic(&painter, &arrow(area, heading), fill, WHITE, 2.0);
+            let response = arrow_button(ui, area, heading, name, enabled);
             if pressed(ui, &response) {
                 match heading {
                     Heading::Left => self.history(true),
@@ -1468,57 +1656,7 @@ impl Explorer {
             let area = Rect::from_min_size(pos2(x, middle - 18.0), vec2(width, 36.0));
             x += width + gap;
             let skew = skews[index];
-            let response = hot(ui, area, ("action", id), &label, enabled).on_hover_text(&label);
-            let dark = index % 2 == 0;
-            let lit = enabled && (response.hovered() || response.is_pointer_button_down_on());
-            let (fill, line, ink) = match (enabled, lit, dark) {
-                (false, _, true) => (DISABLED_FILL, DISABLED_INK, DISABLED_INK),
-                (false, _, false) => (rgb(0xdcdce0), PH_BLACK, rgb(0x6a6a72)),
-                (true, true, true) => (PH_RED_HOVER, WHITE, WHITE),
-                (true, true, false) => (PH_RED_HOVER, PH_BLACK, WHITE),
-                (true, false, true) => (PH_BLACK, WHITE, WHITE),
-                (true, false, false) => (WHITE, PH_BLACK, PH_BLACK),
-            };
-            // Hard black shadow, then the button.
-            slanted(
-                &painter,
-                area.translate(vec2(4.0, 4.0)),
-                skew,
-                PH_BLACK,
-                Stroke::NONE,
-            );
-            slanted(
-                &painter,
-                area,
-                skew,
-                fill,
-                Stroke::new(if dark { 2.0 } else { 3.0 }, line),
-            );
-            if response.has_focus() {
-                slanted(
-                    &painter,
-                    area.expand(3.0),
-                    skew,
-                    Color32::TRANSPARENT,
-                    Stroke::new(2.0, WHITE),
-                );
-                slanted(
-                    &painter,
-                    area.expand(5.0),
-                    skew,
-                    Color32::TRANSPARENT,
-                    Stroke::new(2.0, PH_BLACK),
-                );
-            }
-            text(
-                &painter,
-                area.center(),
-                Align2::CENTER_CENTER,
-                &caps(&label),
-                font.clone(),
-                ink,
-                width - skew * 2.0 - 8.0,
-            );
+            let response = action_button(ui, area, id, &label, enabled, index % 2 == 0, skew);
             if pressed(ui, &response) {
                 match id {
                     "new" => self.create_folder(menus::new_folder_name(Skin::Phantom)),
@@ -1532,96 +1670,6 @@ impl Explorer {
     }
 
     // --- Sidebar ---
-
-    fn phantom_heading(&self, ui: &mut Ui, title: &str) {
-        let (slot, _) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::hover());
-        let label = caps(title);
-        let font = FontId::new(13.0, bold_family());
-        let wide = text_width(ui.painter(), &label, font.clone()) + 56.0;
-        // Flush with the left edge of the window, leaning to the right.
-        let bar = Rect::from_min_max(
-            pos2(slot.left(), slot.top() + 4.0),
-            pos2(
-                (slot.left() + wide).min(slot.right() - 8.0),
-                slot.bottom() - 4.0,
-            ),
-        );
-        let corners = slant(bar, 16.0);
-        ui.painter().add(egui::Shape::convex_polygon(
-            vec![
-                corners[0] - vec2(16.0, 0.0),
-                corners[1],
-                corners[2],
-                corners[3],
-            ],
-            PH_RED,
-            Stroke::NONE,
-        ));
-        text(
-            ui.painter(),
-            pos2(bar.left() + 16.0, bar.center().y),
-            Align2::LEFT_CENTER,
-            &label,
-            font,
-            WHITE,
-            bar.width() - 16.0 - 28.0,
-        );
-    }
-
-    fn phantom_row(
-        &mut self,
-        ui: &mut Ui,
-        glyph: &str,
-        label: &str,
-        selected: bool,
-        opacity: f32,
-    ) -> Response {
-        let (slot, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
-        let rect = Rect::from_min_max(
-            pos2(slot.left() + 4.0, slot.top() + 1.0),
-            pos2(slot.right() - 14.0, slot.bottom() - 1.0),
-        );
-        let response = hot(ui, rect, ("side", glyph, label), label, true);
-        let painter = ui.painter().clone();
-        if selected {
-            let clip = ui.clip_rect();
-            self.native.phantom_active = Some(ActiveRow {
-                rect,
-                clip: Rect::from_min_max(clip.min, pos2(clip.max.x + 50.0, clip.max.y)),
-                glyph: glyph.to_owned(),
-                label: label.to_owned(),
-            });
-            return response;
-        }
-        if response.hovered() {
-            slanted(
-                &painter,
-                rect,
-                SKEW,
-                Color32::TRANSPARENT,
-                Stroke::new(2.0, PH_RED_HOVER),
-            );
-        }
-        if response.has_focus() {
-            focus_ring(&painter, rect, SKEW);
-        }
-        shell_art::paint(
-            &painter,
-            glyph,
-            Rect::from_center_size(pos2(rect.left() + 24.0, rect.center().y), vec2(18.0, 18.0)),
-            Color32::from_white_alpha((255.0 * opacity) as u8),
-        );
-        text(
-            &painter,
-            pos2(rect.left() + 44.0, rect.center().y),
-            Align2::LEFT_CENTER,
-            label,
-            FontId::proportional(13.0),
-            WHITE.gamma_multiply(opacity),
-            rect.width() - 44.0 - SKEW,
-        );
-        response
-    }
 
     fn phantom_sidebar(&mut self, ui: &mut Ui, look: &Look) {
         // A floating bar takes no room from the rows and the white rule.
@@ -1640,7 +1688,7 @@ impl Explorer {
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
                 ui.add_space(8.0);
-                self.phantom_heading(
+                side_heading(
                     ui,
                     &format!("{} // {}", i18n::tr("Places"), i18n::tr("Folders")),
                 );
@@ -1673,7 +1721,14 @@ impl Explorer {
                     };
                     let selected = here.as_ref() == Some(&path);
                     taken |= selected;
-                    let response = self.phantom_row(ui, glyph, &name, selected, 1.0);
+                    let response = side_row(
+                        ui,
+                        &mut self.native.phantom_active,
+                        glyph,
+                        &name,
+                        selected,
+                        1.0,
+                    );
                     self.native_place(ui, look, &response, &path);
                 }
                 for path in self.config.bookmarks.clone() {
@@ -1681,21 +1736,40 @@ impl Explorer {
                     taken |= selected;
                     let name = self.folder_title(look, &path);
                     let opacity = self.place_opacity(&path);
-                    let response = self.phantom_row(ui, "glyph/folder", &name, selected, opacity);
+                    let response = side_row(
+                        ui,
+                        &mut self.native.phantom_active,
+                        "glyph/folder",
+                        &name,
+                        selected,
+                        opacity,
+                    );
                     self.native_place(ui, look, &response, &path);
                 }
                 ui.add_space(10.0);
-                self.phantom_heading(ui, i18n::tr("Devices"));
+                side_heading(ui, i18n::tr("Devices"));
                 let computer = PathBuf::from(COMPUTER);
                 let at_computer = here.as_deref().is_some_and(is_computer);
-                let response =
-                    self.phantom_row(ui, "glyph/computer", i18n::tr("Computer"), at_computer, 1.0);
+                let response = side_row(
+                    ui,
+                    &mut self.native.phantom_active,
+                    "glyph/computer",
+                    i18n::tr("Computer"),
+                    at_computer,
+                    1.0,
+                );
                 self.native_place(ui, look, &response, &computer);
                 for drive in self.drives() {
                     let selected = !taken && here.as_ref() == Some(&drive.path);
                     let opacity = if drive.reachable { 1.0 } else { 0.45 };
-                    let response =
-                        self.phantom_row(ui, drive.glyph(), &drive.title, selected, opacity);
+                    let response = side_row(
+                        ui,
+                        &mut self.native.phantom_active,
+                        drive.glyph(),
+                        &drive.title,
+                        selected,
+                        opacity,
+                    );
                     if drive.can_eject() {
                         let eject = Rect::from_center_size(
                             pos2(response.rect.right() - 12.0, response.rect.center().y),
@@ -1723,8 +1797,14 @@ impl Explorer {
                     }
                     context_menu(look, &response, |ui| self.any_drive_menu(ui, look, &drive));
                 }
-                let response =
-                    self.phantom_row(ui, "glyph/network", i18n::tr("Network"), false, 1.0);
+                let response = side_row(
+                    ui,
+                    &mut self.native.phantom_active,
+                    "glyph/network",
+                    i18n::tr("Network"),
+                    false,
+                    1.0,
+                );
                 if pressed(ui, &response) {
                     self.open_discovery();
                 }

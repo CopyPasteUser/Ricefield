@@ -51,7 +51,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-mod native;
+pub(crate) mod native;
 pub(crate) use native::dress;
 
 /// What the first frame needs: settings, look and window frame belong together.
@@ -153,6 +153,18 @@ fn reconcile_with_live_rice(theme: Theme, live: Option<&'static str>) -> Theme {
         Some(id) if theme.id != id => Theme::builtin(id).unwrap_or(theme),
         _ => theme,
     }
+}
+
+/// The button release that a compositor grab (window move, resize, drag) kept
+/// for itself, so egui does not believe the button is still down.
+pub(crate) fn push_release(raw_input: &mut egui::RawInput) {
+    raw_input.events.push(egui::Event::PointerButton {
+        // Off-window position: the release must never count as a click.
+        pos: Pos2::new(-10_000.0, -10_000.0),
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::default(),
+    });
 }
 
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(350);
@@ -15805,13 +15817,7 @@ impl eframe::App for Explorer {
 
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         if std::mem::take(&mut self.release_primary) {
-            raw_input.events.push(egui::Event::PointerButton {
-                // Off-window position: the release must never count as a click.
-                pos: Pos2::new(-10_000.0, -10_000.0),
-                button: egui::PointerButton::Primary,
-                pressed: false,
-                modifiers: egui::Modifiers::default(),
-            });
+            push_release(raw_input);
         }
     }
 

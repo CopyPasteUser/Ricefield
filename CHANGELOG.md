@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+- **Open and Save dialogs in the Phantom look**: own red title bar, comic
+  arrows, slanted path and search bars, black sidebar, framed picture preview
+  and a large red answer button, in English and German.
+- `install.sh` also updates the copy of RiceField that opens the file dialogs
+  (`default_file_picker.py update`). Before, an update left the old copy behind
+  and the dialogs kept an outdated look.
+- The service behind the dialogs ends itself after 30 seconds without one and
+  uses no memory until the next.
+- In all dialogs the main button steps into a selected folder instead of
+  reporting an error, the list follows the selection made with the keyboard,
+  and the empty `gvfs` folder is no longer listed as a drive.
+- XP dialogs: white file list and readable text on the blue selection.
+- Phantom: the marks of check boxes and the scroll bar of the file list can
+  be seen.
+
 ## 1.1.0 — 2026-12-22
 
 - **New Phantom look** (black, white and red comic style) with its own shell,

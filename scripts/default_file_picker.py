@@ -121,7 +121,7 @@ def state_dir(user: bool, prefix: Path | None) -> Path:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("enable", "restore", "status"))
+    parser.add_argument("action", choices=("enable", "update", "restore", "status"))
     parser.add_argument("--scope", choices=("user", "system"), default="user")
     parser.add_argument("--binary", type=Path,
                         help="Verified RiceField executable for system installation")
@@ -137,7 +137,9 @@ def main() -> int:
         parser.error("Do not use sudo for user scope")
     if args.binary is not None and user:
         parser.error("--binary requires system scope")
-    if not user and args.action == "enable" and args.binary is None:
+    if user and args.action == "update":
+        parser.error("Only the system scope holds program files to update")
+    if not user and args.action in ("enable", "update") and args.binary is None:
         parser.error("System installation needs --binary /path/to/ricefield")
     root = state_dir(user, args.test_root)
     if args.action == "status" and not root.exists():
@@ -148,6 +150,12 @@ def main() -> int:
             transaction.restore(root)
             if user and args.test_root is None:
                 reload_portal_daemon()
+        elif args.action == "update" or (not user and args.action == "enable"
+                                         and transaction.load_receipt(root)):
+            # Only our own two program files; edited portal settings stay.
+            transaction.refresh(root, {
+                path: target for path, target in defaults(user, args.test_root, args.binary).items()
+                if path.parent.name == "ricefield"})
         elif args.action == "enable":
             transaction.activate(root, defaults(user, args.test_root, args.binary))
             if user and args.test_root is None:

@@ -81,12 +81,21 @@ if [[ "$mode" == install-full ]]; then
   fi
 fi
 
-if [[ "$mode" == install-picker || "$mode" == install-full ]]; then
-  # Refresh existing system portal installation so the updated picker binary
-  # and filechooser_backend.py are always deployed.
-  if [[ -f /var/lib/ricefield/default-file-picker/receipt.json ]]; then
-    sudo python3 "$project_dir/scripts/default_file_picker.py" restore --scope system || true
+# The file dialog runs from its own copy of the program. An update that leaves
+# the old copy behind would open every dialog in an outdated look.
+dialog_copy="${RICEFIELD_DIALOG_COPY:-/usr/local/libexec/ricefield/ricefield-picker}"
+if [[ "$mode" != install-picker && "$mode" != install-full && -f "$dialog_copy" ]] \
+  && ! cmp -s -- "$project_dir/target/release/ricefield" "$dialog_copy"; then
+  echo 'Updating the copy of RiceField that opens the file dialogs (asks for sudo).'
+  if ! sudo python3 "$project_dir/scripts/default_file_picker.py" update \
+    --scope system --binary "$project_dir/target/release/ricefield"; then
+    echo 'The file dialogs still use the previous version. Run: bash install.sh --default-file-picker' >&2
   fi
+fi
+
+if [[ "$mode" == install-picker || "$mode" == install-full ]]; then
+  # An existing installation gets the new picker program and
+  # filechooser_backend.py; its restore data is kept.
   sudo python3 "$project_dir/scripts/default_file_picker.py" enable \
     --scope system --binary "$project_dir/target/release/ricefield"
   python3 "$project_dir/scripts/default_file_picker.py" enable --scope user || true

@@ -126,6 +126,6 @@ The `--file-picker` window as the XDG FileChooser backend starts it, with the
 RiceBowl session profile of each rice (`RICEBOWL_RICEFIELD_THEME_FILE`), in a private
 headless labwc with a demo home. Cropped to the window.
 
-| Windows 10 | XP Luna | macOS |
-| :---: | :---: | :---: |
-| ![Picker, Windows 10](picker-win10.png) | ![Picker, XP Luna](picker-xp-luna.png) | ![Picker, macOS](picker-macos.png) |
+| Windows 10 | XP Luna | macOS | Phantom |
+| :---: | :---: | :---: | :---: |
+| ![Picker, Windows 10](picker-win10.png) | ![Picker, XP Luna](picker-xp-luna.png) | ![Picker, macOS](picker-macos.png) | ![Picker, Phantom](picker-phantom.png) |

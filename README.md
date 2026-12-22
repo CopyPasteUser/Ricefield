@@ -45,9 +45,9 @@ still start with `ricefield --theme win7`, `win98`, `frutiger-aero` or `chromeos
 
 ## The Open and Save dialog
 
-| Cobalt | Luna | macOS |
-| :---: | :---: | :---: |
-| [![File chooser in the Cobalt look](docs/screenshots/picker-win10.png)](docs/screenshots/picker-win10.png) | [![File chooser in the Luna look](docs/screenshots/picker-xp-luna.png)](docs/screenshots/picker-xp-luna.png) | [![File chooser in the macOS look](docs/screenshots/picker-macos.png)](docs/screenshots/picker-macos.png) |
+| Cobalt | Luna | macOS | Phantom |
+| :---: | :---: | :---: | :---: |
+| [![File chooser in the Cobalt look](docs/screenshots/picker-win10.png)](docs/screenshots/picker-win10.png) | [![File chooser in the Luna look](docs/screenshots/picker-xp-luna.png)](docs/screenshots/picker-xp-luna.png) | [![File chooser in the macOS look](docs/screenshots/picker-macos.png)](docs/screenshots/picker-macos.png) | [![File chooser in the Phantom look](docs/screenshots/picker-phantom.png)](docs/screenshots/picker-phantom.png) |
 
 RiceField ships a slim XDG FileChooser portal backend: apps that use the portal get
 RiceField's own Open and Save window instead of the full file manager. Inside a

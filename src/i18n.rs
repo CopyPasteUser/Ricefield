@@ -46,6 +46,26 @@ fn translate(language: Language, source: &'static str) -> &'static str {
         return source;
     }
     match source {
+        // Open and Save dialog.
+        "Multiple files" => "Mehrere Dateien",
+        "Filename:" => "Dateiname:",
+        "Create" => "Erstellen",
+        "Replace" => "Ersetzen",
+        "Enter a valid filename" => "Bitte einen gültigen Dateinamen eingeben",
+        "Cannot overwrite a directory" => "Ein Ordner kann nicht überschrieben werden",
+        "File exists. Click Replace to confirm (no file is changed yet)." => {
+            "Die Datei gibt es schon. Mit „Ersetzen“ bestätigen (noch ist nichts geändert)."
+        }
+        "Choose a valid destination folder" => "Bitte einen gültigen Zielordner wählen",
+        "Destination contains a requested filename. Choose another folder." => {
+            "Im Zielordner gibt es schon eine Datei mit diesem Namen. Bitte einen anderen Ordner wählen."
+        }
+        "Choose at least one file" => "Bitte mindestens eine Datei auswählen",
+        "Select one item" => "Bitte ein Element auswählen",
+        "Folder is not accessible" => "Auf den Ordner kann nicht zugegriffen werden",
+        "Enter a valid folder name without slashes" => {
+            "Bitte einen gültigen Ordnernamen ohne Schrägstriche eingeben"
+        }
         "New folder" => "Neuer Ordner",
         "New empty file" => "Neue leere Datei",
         "Rename item" => "Element umbenennen",

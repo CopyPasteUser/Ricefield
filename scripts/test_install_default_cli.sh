@@ -13,7 +13,8 @@ cp "$project_dir/scripts/install_transaction.sh" \
   "$project_dir/scripts/install_desktop_entry.sh" \
   "$project_dir/scripts/cleanup_legacy.sh" \
   "$project_dir/scripts/user_install_lock.sh" \
-  "$project_dir/scripts/default_file_manager.py" "$fixture/source/scripts/"
+  "$project_dir/scripts/default_file_manager.py" \
+  "$project_dir/scripts/default_file_picker.py" "$fixture/source/scripts/"
 
 cat > "$fixture/bin/cargo" <<'MOCK'
 #!/usr/bin/env bash
@@ -31,7 +32,14 @@ while (( $# )); do
 done
 exit 2
 MOCK
-chmod 755 "$fixture/bin/cargo"
+# Never touch the real system: record what would have been run as root.
+cat > "$fixture/bin/sudo" <<MOCK
+#!/usr/bin/env bash
+printf '%s\\n' "\$*" >> "$fixture/sudo.log"
+exit "\${FAKE_SUDO_EXIT:-0}"
+MOCK
+chmod 755 "$fixture/bin/cargo" "$fixture/bin/sudo"
+export RICEFIELD_DIALOG_COPY="$fixture/dialog-copy"
 export HOME="$fixture/home"
 export XDG_CONFIG_HOME="$fixture/home/.config"
 export XDG_DATA_HOME="$fixture/home/.local/share"
@@ -75,5 +83,20 @@ test ! -e "$XDG_DATA_HOME/dbus-1/services/org.freedesktop.FileManager1.service"
 # Ordinary upgrades do not reactivate the default.
 bash "$fixture/source/install.sh"
 [[ "$(cat "$XDG_CONFIG_HOME/mimeapps.list")" == "$original" ]]
+
+# Without a registered file dialog nothing asks for root.
+test ! -e "$fixture/sudo.log"
+
+# An outdated copy for the file dialog is updated, a current one is left alone,
+# and a refused password does not fail the installation.
+echo outdated > "$RICEFIELD_DIALOG_COPY"
+bash "$fixture/source/install.sh"
+grep -q 'default_file_picker.py update --scope system --binary ' "$fixture/sudo.log"
+[[ "$(wc -l < "$fixture/sudo.log")" == 1 ]]
+FAKE_SUDO_EXIT=1 bash "$fixture/source/install.sh" 2> "$fixture/note"
+grep -q 'previous version' "$fixture/note"
+cp "$fixture/source/target/release/ricefield" "$RICEFIELD_DIALOG_COPY"
+bash "$fixture/source/install.sh"
+[[ "$(wc -l < "$fixture/sudo.log")" == 2 ]]
 
 echo 'RiceField installer default-manager opt-in, status, restore and upgrade passed'

@@ -27,6 +27,8 @@ REQUEST = "org.freedesktop.impl.portal.Request"
 
 
 class DBusIntegration(unittest.TestCase):
+    IDLE = ()
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="ricefield-dbus-test-")
         self.addCleanup(self.tmp.cleanup)
@@ -50,7 +52,7 @@ class DBusIntegration(unittest.TestCase):
         self.fake.chmod(0o700)
         self.backend = subprocess.Popen(
             ["/usr/bin/python3", str(ROOT / "filechooser_backend.py"),
-             "--binary", str(self.fake)],
+             "--binary", str(self.fake), *self.IDLE],
             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
         )
         self.addCleanup(self.stop_backend)
@@ -148,6 +150,29 @@ class DBusIntegration(unittest.TestCase):
             if thread.is_alive():
                 self.backend.terminate()
                 thread.join(timeout=5)
+
+
+class IdleExit(DBusIntegration):
+    IDLE = ("--idle-exit", "1")
+
+    def test_an_idle_service_ends_itself_after_the_last_answer(self):
+        code, _response = self.call_picker(
+            "/org/freedesktop/portal/desktop/request/test/idle1", "OPEN", {})
+        self.assertEqual(code, 0)
+        self.assertIsNone(self.backend.poll())
+        self.assertEqual(self.backend.wait(timeout=8), 0)
+
+    def test_an_open_dialog_keeps_the_service_running(self):
+        handle = "/org/freedesktop/portal/desktop/request/test/idle2"
+        thread = threading.Thread(target=lambda: self.call_picker(handle, "CANCEL", {}))
+        thread.start()
+        time.sleep(3)
+        self.assertIsNone(self.backend.poll())
+        self.conn.call_sync(BUS, handle, REQUEST, "Close", GLib.Variant("()", ()),
+                            GLib.VariantType.new("()"), Gio.DBusCallFlags.NONE, 2000, None)
+        thread.join(timeout=6)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(self.backend.wait(timeout=8), 0)
 
 
 if __name__ == "__main__":

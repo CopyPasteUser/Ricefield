@@ -147,6 +147,35 @@ class SetupTests(unittest.TestCase):
         self.assertFalse((root / "usr/share/xdg-desktop-portal/portals/ricefield.portal").exists())
         self.assertFalse((root / "usr/local/libexec/ricefield/ricefield-picker").exists())
 
+    def test_update_replaces_the_programs_and_keeps_the_way_back(self):
+        root = self.root / "system-root"
+        where = ("--scope", "system", "--binary", str(self.binary), "--test-root", str(root))
+        picker = root / "usr/local/libexec/ricefield/ricefield-picker"
+        service = picker.with_name("filechooser_backend.py")
+        portal = root / "usr/share/xdg-desktop-portal/portals/ricefield.portal"
+        self.call("update", *where, code=1)
+        self.assertFalse(picker.exists())
+        self.call("enable", *where)
+        for action in ("update", "enable"):
+            self.binary.write_bytes(b"new program for " + action.encode())
+            self.assertIn("updated: 1", self.call(action, *where).stdout)
+            self.assertEqual(picker.read_bytes(), self.binary.read_bytes())
+            self.assertEqual(picker.stat().st_mode & 0o777, 0o755)
+        # Copied by hand over the installed files: updated as well.
+        service.write_text("something older")
+        self.assertIn("updated: 1", self.call("update", *where).stdout)
+        self.assertEqual(service.read_bytes(), (HERE / "filechooser_backend.py").read_bytes())
+        self.assertIn("updated: 0", self.call("update", *where).stdout)
+        # Settings that somebody edited are not ours to overwrite.
+        before = portal.read_text()
+        portal.write_text(before + "# mine\n")
+        self.call("update", *where)
+        self.assertTrue(portal.read_text().endswith("# mine\n"))
+        portal.write_text(before)
+        self.call("restore", "--scope", "system", "--test-root", str(root))
+        self.assertFalse(picker.exists())
+        self.assertFalse(portal.exists())
+
     def test_user_config_and_conflict_detection(self):
         initial = "[preferred]\ndefault=gtk\n"
         file = self.config / "xfce-portals.conf"

@@ -19,7 +19,7 @@ mod computer;
 mod luna;
 mod mac;
 pub(super) mod menus;
-mod phantom;
+pub(crate) mod phantom;
 mod ten;
 
 /// Location of the drive overview. It is no directory: nothing scans, watches
@@ -31,7 +31,7 @@ pub(super) fn is_computer(path: &Path) -> bool {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Skin {
+pub(crate) enum Skin {
     Ten,
     Luna,
     Mac,
@@ -41,7 +41,7 @@ pub(super) enum Skin {
 impl Skin {
     /// Only the bundled themes and RiceBowl profiles have a native shell. A
     /// theme edited by the user keeps the fully adjustable generic shell.
-    pub(super) fn of(theme: &Theme) -> Option<Self> {
+    pub(crate) fn of(theme: &Theme) -> Option<Self> {
         if !theme.native {
             return None;
         }
@@ -136,7 +136,7 @@ impl Default for State {
 
 /// Colours of one native shell for the current light/dark state.
 #[derive(Clone)]
-pub(super) struct Look {
+pub(crate) struct Look {
     skin: Skin,
     dark: bool,
     accent: Color32,
@@ -158,19 +158,19 @@ pub(super) struct Look {
     size: f32,
 }
 
-pub(super) const PH_BLACK: Color32 = rgb(0x0a0a0c);
-pub(super) const PH_CARD: Color32 = rgb(0x141418);
-pub(super) const PH_RED: Color32 = rgb(0xd90416);
-pub(super) const PH_RED_HOVER: Color32 = rgb(0xff1f33);
-pub(super) const PH_MUTED_ON_BLACK: Color32 = rgb(0xb8b8c0);
-pub(super) const PH_MUTED_ON_WHITE: Color32 = rgb(0x4a4a52);
+pub(crate) const PH_BLACK: Color32 = rgb(0x0a0a0c);
+pub(crate) const PH_CARD: Color32 = rgb(0x141418);
+pub(crate) const PH_RED: Color32 = rgb(0xd90416);
+pub(crate) const PH_RED_HOVER: Color32 = rgb(0xff1f33);
+pub(crate) const PH_MUTED_ON_BLACK: Color32 = rgb(0xb8b8c0);
+pub(crate) const PH_MUTED_ON_WHITE: Color32 = rgb(0x4a4a52);
 
 const fn rgb(value: u32) -> Color32 {
     Color32::from_rgb((value >> 16) as u8, (value >> 8) as u8, value as u8)
 }
 
 impl Look {
-    fn new(skin: Skin, theme: &Theme) -> Self {
+    pub(crate) fn new(skin: Skin, theme: &Theme) -> Self {
         let dark = theme.is_dark() && skin != Skin::Luna;
         let accent = theme.palette.accent();
         let size = skin.font_size();
@@ -315,7 +315,7 @@ impl Look {
     }
 }
 
-fn bold_family() -> FontFamily {
+pub(crate) fn bold_family() -> FontFamily {
     FontFamily::Name("shell-bold".into())
 }
 
@@ -585,7 +585,9 @@ pub(crate) fn dress(theme: &Theme, context: &egui::Context) {
         (Skin::Luna, _) => (rgb(0xbdd0fb), rgb(0xa0bbf8)),
         (Skin::Mac, false) => (rgb(0xb9b9b9), rgb(0x8d8d8d)),
         (Skin::Mac, true) => (rgb(0x6c6c6e), rgb(0x8d8d90)),
-        (Skin::Phantom, _) => (Color32::WHITE, PH_RED_HOVER),
+        // Also the ground of check boxes: their mark is white, and the bar has
+        // to show on the black panels and on the white file area.
+        (Skin::Phantom, _) => (rgb(0x5a5a62), PH_RED_HOVER),
     };
     widgets.inactive.bg_fill = bar.0;
     widgets.hovered.bg_fill = bar.1;
@@ -603,7 +605,7 @@ pub(crate) fn dress(theme: &Theme, context: &egui::Context) {
 // --- Painting helpers -----------------------------------------------------
 
 /// One line of text inside `width`, shortened with an ellipsis.
-fn text(
+pub(crate) fn text(
     painter: &Painter,
     pos: Pos2,
     align: Align2,
@@ -639,7 +641,7 @@ fn caption(
     galley
 }
 
-fn text_width(painter: &Painter, value: &str, font: FontId) -> f32 {
+pub(crate) fn text_width(painter: &Painter, value: &str, font: FontId) -> f32 {
     painter
         .layout_no_wrap(value.to_owned(), font, Color32::BLACK)
         .size()
@@ -679,7 +681,13 @@ fn gradient_at(stops: &[(f32, Color32)], at: f32) -> Color32 {
 }
 
 /// A clickable region with an accessible name. Painting is left to the caller.
-fn hot(ui: &Ui, rect: Rect, id: impl egui::AsIdSalt, name: &str, enabled: bool) -> Response {
+pub(crate) fn hot(
+    ui: &Ui,
+    rect: Rect,
+    id: impl egui::AsIdSalt,
+    name: &str,
+    enabled: bool,
+) -> Response {
     let sense = if enabled {
         Sense::click()
     } else {
@@ -691,7 +699,7 @@ fn hot(ui: &Ui, rect: Rect, id: impl egui::AsIdSalt, name: &str, enabled: bool) 
     response
 }
 
-fn pressed(ui: &Ui, response: &Response) -> bool {
+pub(crate) fn pressed(ui: &Ui, response: &Response) -> bool {
     response.clicked()
         || (response.has_focus()
             && ui.input(|input| input.key_pressed(Key::Enter) || input.key_pressed(Key::Space)))
@@ -847,7 +855,7 @@ fn menu_item(
 }
 
 /// A menu entry with a tick when it is on.
-fn menu_check(ui: &mut Ui, look: &Look, on: bool, label: &str) -> bool {
+pub(crate) fn menu_check(ui: &mut Ui, look: &Look, on: bool, label: &str) -> bool {
     menu_item(ui, look, on.then_some("glyph/check"), label, "", true)
 }
 
@@ -899,7 +907,7 @@ fn menu_line(ui: &mut Ui, look: &Look) {
 }
 
 /// A menu below a toolbar button, in the colours of the shell.
-fn drop_menu(look: &Look, response: &Response, content: impl FnOnce(&mut Ui)) {
+pub(crate) fn drop_menu(look: &Look, response: &Response, content: impl FnOnce(&mut Ui)) {
     Popup::menu(response)
         .gap(1.0)
         .frame(menu_frame(look))
@@ -987,7 +995,7 @@ fn decimal(value: f64, places: usize) -> String {
 }
 
 /// "24.5 MB" with three significant digits, as both systems write it.
-fn short_size(bytes: u64, skin: Skin) -> String {
+pub(crate) fn short_size(bytes: u64, skin: Skin) -> String {
     let base = if skin == Skin::Mac { 1000.0 } else { 1024.0 };
     if (bytes as f64) < base {
         return format!("{bytes} {}", if skin == Skin::Mac { "bytes" } else { "B" });
@@ -1055,7 +1063,7 @@ fn clock(parts: &libc::tm) -> String {
     format!("{hour}:{:02} {half}", parts.tm_min)
 }
 
-fn date(time: Option<SystemTime>, skin: Skin) -> String {
+pub(crate) fn date(time: Option<SystemTime>, skin: Skin) -> String {
     let Some(parts) = time.and_then(local_time) else {
         return if skin == Skin::Mac {
             "--".into()
@@ -1146,8 +1154,12 @@ fn entry_picture(entry: &Entry) -> &'static str {
     if entry.is_dir {
         return "folder";
     }
-    let name = entry.name();
-    match filesystem::file_kind_from_name(&name) {
+    file_picture(&entry.name())
+}
+
+/// Picture name of a file, from its name alone.
+pub(crate) fn file_picture(name: &str) -> &'static str {
+    match filesystem::file_kind_from_name(name) {
         "Image" => "image",
         "Audio" => "audio",
         "Video" => "video",
@@ -1364,6 +1376,75 @@ enum WindowCommand {
     Close,
 }
 
+/// Invisible resize handles along the window edges.
+pub(crate) fn resize_edges(ui: &Ui) -> bool {
+    use egui::{CursorIcon, viewport::ResizeDirection as Direction};
+    if ui.input(maximized) {
+        return false;
+    }
+    let mut started = false;
+    let full = ui.ctx().content_rect();
+    let (edge, corner) = (4.0, 10.0);
+    let strip = |x0: f32, y0: f32, x1: f32, y1: f32| Rect::from_min_max(pos2(x0, y0), pos2(x1, y1));
+    let (l, t, r, b) = (full.left(), full.top(), full.right(), full.bottom());
+    for (index, (rect, cursor, direction)) in [
+        (
+            strip(l, t, r, t + edge),
+            CursorIcon::ResizeNorth,
+            Direction::North,
+        ),
+        (
+            strip(l, b - edge, r, b),
+            CursorIcon::ResizeSouth,
+            Direction::South,
+        ),
+        (
+            strip(l, t, l + edge, b),
+            CursorIcon::ResizeWest,
+            Direction::West,
+        ),
+        (
+            strip(r - edge, t, r, b),
+            CursorIcon::ResizeEast,
+            Direction::East,
+        ),
+        (
+            strip(l, t, l + corner, t + edge),
+            CursorIcon::ResizeNorthWest,
+            Direction::NorthWest,
+        ),
+        (
+            strip(r - corner, t, r, t + edge),
+            CursorIcon::ResizeNorthEast,
+            Direction::NorthEast,
+        ),
+        (
+            strip(l, b - corner, l + corner, b),
+            CursorIcon::ResizeSouthWest,
+            Direction::SouthWest,
+        ),
+        (
+            strip(r - corner, b - corner, r, b),
+            CursorIcon::ResizeSouthEast,
+            Direction::SouthEast,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let response = ui.interact(rect, ui.scope_id().with(("edge", index)), Sense::drag());
+        if response.hovered() {
+            ui.ctx().set_cursor_icon(cursor);
+        }
+        if response.drag_started_by(egui::PointerButton::Primary) {
+            ui.ctx()
+                .send_viewport_cmd(ViewportCommand::BeginResize(direction));
+            started = true;
+        }
+    }
+    started
+}
+
 impl Explorer {
     pub(super) fn native_skin(&self) -> Option<Skin> {
         Skin::of(&self.theme)
@@ -1465,71 +1546,10 @@ impl Explorer {
         });
     }
 
-    /// Invisible resize handles along the window edges.
+    /// Resize handles of the window; the compositor swallows the release.
     fn window_edges(&mut self, ui: &mut Ui) {
-        use egui::{CursorIcon, viewport::ResizeDirection as Direction};
-        if ui.input(maximized) {
-            return;
-        }
-        let full = ui.ctx().content_rect();
-        let (edge, corner) = (4.0, 10.0);
-        let strip =
-            |x0: f32, y0: f32, x1: f32, y1: f32| Rect::from_min_max(pos2(x0, y0), pos2(x1, y1));
-        let (l, t, r, b) = (full.left(), full.top(), full.right(), full.bottom());
-        for (index, (rect, cursor, direction)) in [
-            (
-                strip(l, t, r, t + edge),
-                CursorIcon::ResizeNorth,
-                Direction::North,
-            ),
-            (
-                strip(l, b - edge, r, b),
-                CursorIcon::ResizeSouth,
-                Direction::South,
-            ),
-            (
-                strip(l, t, l + edge, b),
-                CursorIcon::ResizeWest,
-                Direction::West,
-            ),
-            (
-                strip(r - edge, t, r, b),
-                CursorIcon::ResizeEast,
-                Direction::East,
-            ),
-            (
-                strip(l, t, l + corner, t + edge),
-                CursorIcon::ResizeNorthWest,
-                Direction::NorthWest,
-            ),
-            (
-                strip(r - corner, t, r, t + edge),
-                CursorIcon::ResizeNorthEast,
-                Direction::NorthEast,
-            ),
-            (
-                strip(l, b - corner, l + corner, b),
-                CursorIcon::ResizeSouthWest,
-                Direction::SouthWest,
-            ),
-            (
-                strip(r - corner, b - corner, r, b),
-                CursorIcon::ResizeSouthEast,
-                Direction::SouthEast,
-            ),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let response = ui.interact(rect, ui.scope_id().with(("edge", index)), Sense::drag());
-            if response.hovered() {
-                ui.ctx().set_cursor_icon(cursor);
-            }
-            if response.drag_started_by(egui::PointerButton::Primary) {
-                ui.ctx()
-                    .send_viewport_cmd(ViewportCommand::BeginResize(direction));
-                self.release_primary = true;
-            }
+        if resize_edges(ui) {
+            self.release_primary = true;
         }
     }
 
@@ -3022,7 +3042,7 @@ impl Explorer {
     }
 }
 
-fn maximized(input: &egui::InputState) -> bool {
+pub(crate) fn maximized(input: &egui::InputState) -> bool {
     let window = input.viewport();
     window.maximized.unwrap_or(false) || window.fullscreen.unwrap_or(false)
 }
@@ -3062,6 +3082,23 @@ mod tests {
             assert_eq!(Skin::of(&Theme::builtin(id).unwrap()), skin, "{id}");
             let edited = Theme::from_text(Theme::builtin_source(id).unwrap()).unwrap();
             assert_eq!(Skin::of(&edited), None, "edited {id}");
+        }
+    }
+
+    #[test]
+    fn the_mark_in_a_check_box_can_be_seen() {
+        for id in ["win10", "xp-luna", "macos", "phantom"] {
+            let context = egui::Context::default();
+            Theme::builtin(id).unwrap().apply(&context);
+            let widgets = &context.global_style().visuals.widgets;
+            for state in [&widgets.inactive, &widgets.hovered, &widgets.active] {
+                let ratio = crate::theme::contrast_ratio(
+                    state.fg_stroke.color,
+                    state.bg_fill,
+                    Color32::WHITE,
+                );
+                assert!(ratio >= 2.5, "{id}: {ratio}");
+            }
         }
     }
 

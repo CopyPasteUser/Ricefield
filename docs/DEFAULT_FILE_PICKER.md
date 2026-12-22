@@ -24,7 +24,8 @@ X11 or Wayland session. Install dependencies if needed:
 sudo apt install xdg-desktop-portal xdg-desktop-portal-gtk python3-gi
 ```
 
-The service process uses `/usr/bin/python3` with system PyGObject.
+The backend ends itself after 30 seconds without a dialog; D-Bus starts it
+again for the next one. The service process uses `/usr/bin/python3` with system PyGObject.
 A Rust/egui GUI must already run normally.
 
 ## Install (explicit opt-in, reversible)
@@ -45,8 +46,17 @@ to `/usr/local/libexec/ricefield/`, the `.portal` descriptor to
 `/usr/share/dbus-1/services/`. Ubuntu 24.04's older portal broker needs the
 descriptor in the system directory. It does **not** change the selection
 routing for all accounts, nor does it replace `/usr/local/bin/ricefield`.
-The system binary is pinned to the reviewed version; a later user-local
-RiceField update does not silently update it.
+The system binary is a copy of its own. `bash install.sh` brings an outdated
+copy up to date: it says so and asks for the administrator password. Without
+it the rest of the update still completes and the dialogs keep the previous
+version. The same step by hand:
+
+```bash
+sudo python3 scripts/default_file_picker.py update --scope system \
+  --binary "$HOME/.local/bin/ricefield"
+```
+
+An update replaces only the two program files and keeps the restore data.
 
 **User scope** only updates the active desktop's portal routing preference in
 `$XDG_CONFIG_HOME/xdg-desktop-portal/<desktop>-portals.conf`. If that file

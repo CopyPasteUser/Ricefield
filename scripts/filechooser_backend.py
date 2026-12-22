@@ -24,6 +24,9 @@ OBJECT_PATH = "/org/freedesktop/portal/desktop"
 INTERFACE = "org.freedesktop.impl.portal.FileChooser"
 REQUEST_INTERFACE = "org.freedesktop.impl.portal.Request"
 MAX_ACTIVE = 4
+# The broker starts this service again for the next dialog, so an idle one only
+# costs memory.
+IDLE_EXIT_SECONDS = 30
 MAX_PAYLOAD = 65536
 
 
@@ -191,7 +194,7 @@ def run_picker(binary: str, payload: bytes, mode: str, options: dict[str, object
     return 0, parse_result(output, mode, options)
 
 
-def serve(binary: str) -> None:
+def serve(binary: str, idle_seconds: int = IDLE_EXIT_SECONDS) -> None:
     import signal
     import gi
     gi.require_version("Gio", "2.0")
@@ -213,6 +216,31 @@ def serve(binary: str) -> None:
     loop = GLib.MainLoop()
     active: dict[str, dict] = {}
     connection_ref = [None]
+    owner = [0]
+    idle_timer = [0]
+
+    def cancel_idle() -> None:
+        if idle_timer[0]:
+            GLib.source_remove(idle_timer[0])
+            idle_timer[0] = 0
+
+    def schedule_idle() -> None:
+        cancel_idle()
+        if not active:
+            idle_timer[0] = GLib.timeout_add_seconds(idle_seconds, on_idle)
+
+    def on_idle() -> bool:
+        """Give the name back first: a request on its way still gets its answer."""
+        if active:
+            idle_timer[0] = 0
+        elif owner[0]:
+            Gio.bus_unown_name(owner[0])
+            owner[0] = 0
+            idle_timer[0] = GLib.timeout_add(500, on_idle)
+        else:
+            idle_timer[0] = 0
+            loop.quit()
+        return False
 
     def terminate_all() -> None:
         for item in list(active.values()):
@@ -239,6 +267,7 @@ def serve(binary: str) -> None:
             if "current_filter" in values:
                 result["current_filter"] = GLib.Variant("(sa(us))", values["current_filter"])
         item["invocation"].return_value(GLib.Variant("(ua{sv})", (code, result)))
+        schedule_idle()
         return False
 
     def on_request(_conn, _sender, path, _iface, method, _params, invocation):
@@ -272,6 +301,7 @@ def serve(binary: str) -> None:
         cancelled = threading.Event()
         active[handle] = {"invocation": invocation, "registration": registration,
                           "cancelled": cancelled, "process": None}
+        cancel_idle()
 
         def register(process: subprocess.Popen) -> None:
             GLib.idle_add(lambda: store_process(handle, process))
@@ -297,6 +327,7 @@ def serve(binary: str) -> None:
     def acquired(connection, _name):
         connection_ref[0] = connection
         connection.register_object(OBJECT_PATH, service_iface, on_portal, None, None)
+        schedule_idle()
 
     def lost(_connection, _name):
         LOG.error("Lost FileChooser D-Bus name")
@@ -311,8 +342,8 @@ def serve(binary: str) -> None:
     for sig in (signal.SIGTERM, signal.SIGINT):
         GLib.unix_signal_add(GLib.PRIORITY_HIGH, sig, on_signal)
 
-    Gio.bus_own_name(Gio.BusType.SESSION, BUS_NAME, Gio.BusNameOwnerFlags.NONE,
-                     acquired, None, lost)
+    owner[0] = Gio.bus_own_name(Gio.BusType.SESSION, BUS_NAME, Gio.BusNameOwnerFlags.NONE,
+                                acquired, None, lost)
     try:
         loop.run()
     finally:
@@ -322,11 +353,13 @@ def serve(binary: str) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--binary", required=True, type=Path)
+    parser.add_argument("--idle-exit", type=int, default=IDLE_EXIT_SECONDS,
+                        help=argparse.SUPPRESS)
     args = parser.parse_args()
     if not args.binary.is_absolute() or not args.binary.is_file() or not os.access(args.binary, os.X_OK):
         parser.error("RiceField binary must be a valid absolute executable path")
     logging.basicConfig(level=logging.WARNING)
-    serve(str(args.binary))
+    serve(str(args.binary), max(1, args.idle_exit))
     return 0
 
 

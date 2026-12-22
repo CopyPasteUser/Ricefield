@@ -2,7 +2,11 @@
 //! isolated UI process and exchanges bounded TOML over stdin/stdout.
 //! It never writes selected files or changes Explorer's saved sessions.
 
-use crate::{config, filesystem, theme::Theme};
+use crate::{
+    app::native::Skin,
+    config, filesystem,
+    theme::{Theme, contrast_ratio},
+};
 use eframe::egui;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -13,6 +17,8 @@ use std::{
     sync::OnceLock,
     time::SystemTime,
 };
+
+mod phantom;
 
 #[derive(Debug, Clone, Deserialize)]
 struct Filter {
@@ -256,6 +262,12 @@ struct Picker {
     preview_path: Option<PathBuf>,
     preview_texture: Option<egui::TextureHandle>,
     preview_dimensions: Option<(u32, u32)>,
+    /// The keyboard moved the selection: scroll it into view once.
+    reveal_selected: bool,
+    /// Offset and height of the visible part of the list, one frame old.
+    list_view: (f32, f32),
+    /// The compositor took over a window move or resize and keeps the release.
+    release_primary: bool,
 }
 
 impl Picker {
@@ -310,6 +322,9 @@ impl Picker {
             preview_path: None,
             preview_texture: None,
             preview_dimensions: None,
+            reveal_selected: false,
+            list_view: (0.0, f32::INFINITY),
+            release_primary: false,
         };
         picker.refresh();
         picker
@@ -353,6 +368,14 @@ impl Picker {
         self.preview_texture =
             Some(ctx.load_texture("picker_image_preview", color, egui::TextureOptions::LINEAR));
         self.preview_dimensions = Some(dims);
+    }
+
+    /// Mounted drives worth a row: the root is among the places, and the bare
+    /// GVfs mount only holds the shares listed beside it.
+    fn shown_volumes(&self) -> impl Iterator<Item = &filesystem::MountedVolume> {
+        self.volumes
+            .iter()
+            .filter(|volume| volume.path != Path::new("/") && !volume.path.ends_with("gvfs"))
     }
 
     fn folder_mode(&self) -> bool {
@@ -543,6 +566,21 @@ impl Picker {
             }
         };
         self.select_index(target, egui::Modifiers::default());
+        self.reveal_selected = true;
+    }
+
+    /// The main button and Enter: step into a selected folder, else answer.
+    fn accept(&mut self, ctx: &egui::Context) {
+        if self.request.mode == "open"
+            && !self.folder_mode()
+            && self.selected.len() == 1
+            && let Some(path) = self.selected.iter().next().cloned()
+            && path.is_dir()
+        {
+            self.navigate(path);
+        } else {
+            self.choose(ctx);
+        }
     }
 
     fn choose(&mut self, ctx: &egui::Context) {
@@ -557,6 +595,39 @@ impl Picker {
             }
             Err(error) => self.message = error,
         }
+    }
+
+    /// Extra options the calling app asked for: check boxes and lists.
+    fn choice_controls(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            for (idx, choice) in self.request.choices.iter().enumerate() {
+                if choice.options.is_empty() {
+                    let mut selected = self.choice_values[idx] == "true";
+                    if ui.checkbox(&mut selected, &choice.label).changed() {
+                        self.choice_values[idx] = selected.to_string();
+                    }
+                } else {
+                    egui::ComboBox::from_label(&choice.label)
+                        .selected_text(
+                            choice
+                                .options
+                                .iter()
+                                .find(|(value, _)| value == &self.choice_values[idx])
+                                .map(|(_, label)| label.as_str())
+                                .unwrap_or("Choose"),
+                        )
+                        .show_ui(ui, |ui| {
+                            for (value, label) in &choice.options {
+                                ui.selectable_value(
+                                    &mut self.choice_values[idx],
+                                    value.clone(),
+                                    label,
+                                );
+                            }
+                        });
+                }
+            }
+        });
     }
 
     fn build_reply(&mut self) -> Result<Reply, String> {
@@ -732,9 +803,11 @@ impl Picker {
         }
         if home && !self.entries.is_empty() {
             self.select_index(0, egui::Modifiers::default());
+            self.reveal_selected = true;
         }
         if end && !self.entries.is_empty() {
             self.select_index(self.entries.len() - 1, egui::Modifiers::default());
+            self.reveal_selected = true;
         }
         if enter {
             if self.selected.len() == 1
@@ -794,7 +867,7 @@ fn picker_sidebar_row(
     }
     let c = egui::pos2(rect.left() + 19.0, rect.center().y);
     let ink = if active {
-        theme.palette.accent()
+        on_selection(theme, theme.palette.accent())
     } else {
         theme.palette.muted()
     };
@@ -847,7 +920,7 @@ fn picker_sidebar_row(
         label,
         egui::FontId::proportional(12.5),
         if active {
-            theme.palette.text()
+            on_selection(theme, theme.palette.text())
         } else {
             theme.palette.text().gamma_multiply(0.92)
         },
@@ -912,9 +985,19 @@ fn paint_picker_entry_icon(p: &egui::Painter, c: egui::Pos2, directory: bool, na
 }
 
 impl eframe::App for Picker {
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        if std::mem::take(&mut self.release_primary) {
+            crate::app::push_release(raw_input);
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.handle_shortcuts(&ctx);
+        if own_frame(&self.theme) {
+            self.phantom_ui(ui);
+            return;
+        }
         let theme = self.theme.clone();
         let radius = theme.metrics.rounding.clamp(4, 10);
 
@@ -950,7 +1033,7 @@ impl eframe::App for Picker {
                                 egui::RichText::new(mode_badge)
                                     .size(10.5)
                                     .strong()
-                                    .color(theme.palette.accent()),
+                                    .color(on_selection(&theme, theme.palette.accent())),
                             );
                         });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1206,35 +1289,7 @@ impl eframe::App for Picker {
                     ui.add_space(6.0);
                 }
                 if !self.request.choices.is_empty() {
-                    ui.horizontal_wrapped(|ui| {
-                        for (idx, choice) in self.request.choices.iter().enumerate() {
-                            if choice.options.is_empty() {
-                                let mut selected = self.choice_values[idx] == "true";
-                                if ui.checkbox(&mut selected, &choice.label).changed() {
-                                    self.choice_values[idx] = selected.to_string();
-                                }
-                            } else {
-                                egui::ComboBox::from_label(&choice.label)
-                                    .selected_text(
-                                        choice
-                                            .options
-                                            .iter()
-                                            .find(|(value, _)| value == &self.choice_values[idx])
-                                            .map(|(_, label)| label.as_str())
-                                            .unwrap_or("Choose"),
-                                    )
-                                    .show_ui(ui, |ui| {
-                                        for (value, label) in &choice.options {
-                                            ui.selectable_value(
-                                                &mut self.choice_values[idx],
-                                                value.clone(),
-                                                label,
-                                            );
-                                        }
-                                    });
-                            }
-                        }
-                    });
+                    self.choice_controls(ui);
                     ui.add_space(4.0);
                 }
                 if !self.message.is_empty() {
@@ -1293,7 +1348,7 @@ impl eframe::App for Picker {
                         .corner_radius(radius)
                         .min_size(egui::vec2(86.0, 28.0));
                         if ui.add(accept).clicked() {
-                            self.choose(&ctx);
+                            self.accept(&ctx);
                         }
                         let cancel = egui::Button::new("Cancel")
                             .corner_radius(radius)
@@ -1363,12 +1418,7 @@ impl eframe::App for Picker {
                             }
                         }
                     }
-                    let extra_volumes: Vec<_> = self
-                        .volumes
-                        .iter()
-                        .filter(|vol| vol.path != Path::new("/"))
-                        .cloned()
-                        .collect();
+                    let extra_volumes: Vec<_> = self.shown_volumes().cloned().collect();
                     if !extra_volumes.is_empty() {
                         ui.add_space(8.0);
                         ui.label(
@@ -1461,7 +1511,11 @@ impl eframe::App for Picker {
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
-                    .fill(theme.palette.panel())
+                    .fill(if theme.id == "xp-luna" {
+                        theme.palette.background()
+                    } else {
+                        theme.palette.panel()
+                    })
                     .inner_margin(egui::Margin::symmetric(8, 6)),
             )
             .show(ui, |ui| {
@@ -1579,26 +1633,36 @@ impl eframe::App for Picker {
                                     entry.directory,
                                     &entry.name,
                                 );
+                                let ink = |color| {
+                                    if marked {
+                                        on_selection(&theme, color)
+                                    } else {
+                                        color
+                                    }
+                                };
+                                if marked && std::mem::take(&mut self.reveal_selected) {
+                                    response.scroll_to_me(None);
+                                }
                                 p.text(
                                     egui::pos2(rect.left() + 34.0, rect.center().y),
                                     egui::Align2::LEFT_CENTER,
                                     &entry.name,
                                     egui::FontId::proportional(12.5),
-                                    theme.palette.text(),
+                                    ink(theme.palette.text()),
                                 );
                                 p.text(
                                     egui::pos2(rect.right() - mod_w - 14.0, rect.center().y),
                                     egui::Align2::RIGHT_CENTER,
                                     size_text,
                                     egui::FontId::proportional(11.5),
-                                    theme.palette.muted(),
+                                    ink(theme.palette.muted()),
                                 );
                                 p.text(
                                     egui::pos2(rect.right() - 10.0, rect.center().y),
                                     egui::Align2::RIGHT_CENTER,
                                     mod_text,
                                     egui::FontId::proportional(11.5),
-                                    theme.palette.muted(),
+                                    ink(theme.palette.muted()),
                                 );
                                 if response.double_clicked() {
                                     if entry.directory {
@@ -1621,6 +1685,30 @@ impl eframe::App for Picker {
                 }
             });
     }
+}
+
+/// `color`, unless it cannot be read on the selection fill of this theme.
+/// Text needs 4.5:1, marks and side notes less.
+fn on_selection(theme: &Theme, color: egui::Color32) -> egui::Color32 {
+    let (fill, under) = (theme.palette.selection(), theme.palette.panel());
+    let least = if color == theme.palette.text() {
+        4.5
+    } else {
+        3.0
+    };
+    if contrast_ratio(color, fill, under) >= least {
+        return color;
+    }
+    [egui::Color32::WHITE, egui::Color32::BLACK]
+        .into_iter()
+        .max_by(|a, b| contrast_ratio(*a, fill, under).total_cmp(&contrast_ratio(*b, fill, under)))
+        .unwrap_or(color)
+}
+
+/// Phantom draws the whole dialog itself, its title bar included. The other
+/// looks sit in the window frame of the desktop.
+fn own_frame(theme: &Theme) -> bool {
+    Skin::of(theme) == Some(Skin::Phantom)
 }
 
 /// XP draws its Explorer task pane blue, but its Open and Save dialogs use the
@@ -1680,7 +1768,8 @@ pub fn run() -> eframe::Result {
         renderer: eframe::Renderer::Glow,
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([920.0, 640.0])
-            .with_min_inner_size([640.0, 420.0]),
+            .with_min_inner_size([640.0, 420.0])
+            .with_decorations(!own_frame(&theme)),
         ..Default::default()
     };
     eframe::run_native(
@@ -1705,6 +1794,18 @@ mod tests {
         let ten = Theme::builtin("win10").unwrap();
         let kept = dialog_look(ten.clone());
         assert_eq!(kept.palette.panel, ten.palette.panel);
+    }
+
+    #[test]
+    fn text_on_a_selection_can_be_read_in_every_look() {
+        for id in ["win10", "xp-luna", "macos"] {
+            let theme = dialog_look(Theme::builtin(id).unwrap());
+            for color in [theme.palette.text(), theme.palette.accent()] {
+                let ink = on_selection(&theme, color);
+                let ratio = contrast_ratio(ink, theme.palette.selection(), theme.palette.panel());
+                assert!(ratio >= 3.0, "{id}: {ratio}");
+            }
+        }
     }
 
     #[test]
