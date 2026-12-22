@@ -16,9 +16,9 @@ follows the rice of [RiceBowl](https://github.com/CopyPasteUser/Ricebowl) live.
 
 </div>
 
-| Windows 10 | XP Luna |
+| Cobalt | Luna |
 | :---: | :---: |
-| [![RiceField in the Windows 10 look](docs/screenshots/ricebowl/windows10.png)](docs/screenshots/ricebowl/windows10.png) | [![RiceField in the XP Luna look](docs/screenshots/ricebowl/luna.png)](docs/screenshots/ricebowl/luna.png) |
+| [![RiceField in the Cobalt look](docs/screenshots/ricebowl/windows10.png)](docs/screenshots/ricebowl/windows10.png) | [![RiceField in the Luna look](docs/screenshots/ricebowl/luna.png)](docs/screenshots/ricebowl/luna.png) |
 | **Meridian (macOS-like)** | **Phantom** |
 | [![RiceField in the Meridian look](docs/screenshots/ricebowl/macos.png)](docs/screenshots/ricebowl/macos.png) | [![RiceField in the Phantom look](docs/screenshots/ricebowl/phantom.png)](docs/screenshots/ricebowl/phantom.png) |
 
@@ -45,9 +45,9 @@ still start with `ricefield --theme win7`, `win98`, `frutiger-aero` or `chromeos
 
 ## The Open and Save dialog
 
-| Windows 10 | XP Luna | macOS |
+| Cobalt | Luna | macOS |
 | :---: | :---: | :---: |
-| [![File chooser in the Windows 10 look](docs/screenshots/picker-win10.png)](docs/screenshots/picker-win10.png) | [![File chooser in the XP Luna look](docs/screenshots/picker-xp-luna.png)](docs/screenshots/picker-xp-luna.png) | [![File chooser in the macOS look](docs/screenshots/picker-macos.png)](docs/screenshots/picker-macos.png) |
+| [![File chooser in the Cobalt look](docs/screenshots/picker-win10.png)](docs/screenshots/picker-win10.png) | [![File chooser in the Luna look](docs/screenshots/picker-xp-luna.png)](docs/screenshots/picker-xp-luna.png) | [![File chooser in the macOS look](docs/screenshots/picker-macos.png)](docs/screenshots/picker-macos.png) |
 
 RiceField ships a slim XDG FileChooser portal backend: apps that use the portal get
 RiceField's own Open and Save window instead of the full file manager. Inside a
