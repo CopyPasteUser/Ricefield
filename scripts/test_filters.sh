@@ -40,7 +40,7 @@ click_at() {
 # The Aero shell intentionally keeps advanced tools hidden until requested.
 # Exercise that user-facing disclosure before opening the editable Filters
 # menu. The old positions assumed the now-removed generic Explorer toolbar.
-click_at 680 55  # More tools (Aero command strip)
+click_at 615 54  # More tools (Aero command strip)
 click_at 649 113 # Filters in the revealed tools row; Aero hides the idle transfer strip
 import -window "$window" screenshots/filters-menu-open.png
 click_at 750 263 # Custom pattern and ranges (inside the header hitbox)

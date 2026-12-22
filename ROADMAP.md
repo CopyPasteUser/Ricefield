@@ -26,8 +26,6 @@ performance, Linux integration, then visual polish.
   new evidence or change fail-closed remote-write and recovery policies.
 - Additional Mint/Wayland, 4 GB, media, LUKS, failure-injection and
   accessibility checks may continue as post-release quality work.
-- Pursue native outgoing external drag-and-drop when the framework offers a
-  safe data-source API; retain the existing optional helper in the meantime.
 - Improve direct RiceBowl event integration, remaining translations and
   measured idle RAM only when profiling identifies a concrete bottleneck.
   The 1.1 thumbnail-worker follow-up replaces per-image OS thread creation
@@ -47,8 +45,8 @@ performance, Linux integration, then visual polish.
   FileChooser portal protocol/D-Bus, package reproducibility, GUI,
   startup/idle measurements and bundled default/portal registration rollback.
   Tag and version policy remains fail-closed for mismatching references.
-- This sprint does **not** publish a v1.1.0 tag. In-process Wayland drag-out
-  remains separately tracked in issue #189; D-Bus zbus-6 migration in #185.
+- 1.1.0 was released on 22 December 2026 and includes the in-process Wayland
+  drag-out (#189). The D-Bus zbus-6 migration (#185) stays open.
 
 ## Sprint 3 — default Linux file manager integration (post-1.0)
 

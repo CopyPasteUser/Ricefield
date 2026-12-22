@@ -1,7 +1,15 @@
 # Changelog
 
-## Unreleased — 1.1 preparation (not published)
+## 1.1.0 — 2026-12-22
 
+- **New Phantom look** (black, white and red comic style) with its own shell,
+  icons for folders, drives and the sidebar, and a Computer page.
+- The Trash opens in RiceField's own trash browser (`trash:///`).
+- Renaming and undoing in quick succession no longer race.
+- The bundled Windows 10 and macOS looks follow the light or dark mode of the
+  desktop while the window is open.
+- A server that does not answer no longer delays the sidebar.
+- Thumbnails for videos and PDF files, kept in a cache on disk.
 - **Windows 10, XP Luna and macOS Big Sur rebuilt close to their originals**:
   own title bar (move, double-click to maximise, resize at the edges), ribbon
   with folded pages, XP task pane with folder tree and search pane, Finder
@@ -48,7 +56,6 @@
   reported hands-on acceptance completed on 2026-11-15). The release workflow
   now exercises the native FileChooser protocol, D-Bus backend, shipped portal
   registration and rollback in addition to default-manager activation.
-  Native embedded drag-out remains deferred with a documented helper fallback.
 
 ## 1.0.0 — 2026-11-09
 

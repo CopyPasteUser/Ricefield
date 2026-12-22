@@ -2,10 +2,10 @@
 
 ## RiceField 1.1 release-readiness
 
-RiceField 1.1 is **not yet published**. The current main package version is
-1.0.0 until a reviewed version bump and a matching explicit release tag.
-A future 1.1 prerelease can still be published from a matching alpha/beta/RC
-tag; a version bump on main does not publish 1.1 automatically.
+RiceField 1.1.0 was released on 22 December 2026 from the tag `v1.1.0`, built
+and checked on the owner's machine instead of on GitHub Actions. The archive
+was packed twice and is byte-identical; the test with a signed Samba server was
+not repeated for this release.
 
 **Manual acceptance:** On 2026-11-15 the owner reported that the previously
 listed hands-on acceptance work has already been tested and explicitly
@@ -27,8 +27,7 @@ per-case test log or a claim about every hardware fault scenario.
 - Preserve the previously published `v1.0.0` release and avoid modifying
   installed system defaults or the owner's local desktop during publishing.
 
-Issue #189 (embedded native Wayland drag source) remains deferred with the
-documented ripdrag/dragon helper; issue #185 (zbus 6) remains a separate
+Issue #189 (embedded native Wayland drag source) is part of 1.1.0; issue #185 (zbus 6) remains a separate
 compatibility migration. The owner has declared hands-on NAS qualification
 complete for release purposes; the existing safe remote-write restrictions
 and automated adversarial tests are unchanged.

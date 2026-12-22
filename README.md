@@ -82,8 +82,8 @@ Restore with `bash install.sh --restore-default-file-manager`. Details:
 
 ## Status and limits
 
-- **1.0.0** is the stable release for the documented daily-use scope; `main` carries
-  fixes and 1.1 work.
+- **1.1.0** is the current stable release (22 December 2026) for the documented daily-use
+  scope. It adds the Phantom look, native drag-out on Wayland and the rebuilt looks.
 - Remote rename, delete and folder creation are not supported; MTP is read-only.
   Remote uploads run only on validated server setups and fail closed otherwise.
 - Undo does not reverse every copy, delete or cross-volume move.
