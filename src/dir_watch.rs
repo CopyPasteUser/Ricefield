@@ -34,6 +34,8 @@ impl DirWatcher {
             };
 
             let c_path = CString::new(path.as_os_str().as_bytes()).ok()?;
+            let watch_path = path.to_path_buf();
+            let network = is_network_mount(path);
             let stop = Arc::new(AtomicBool::new(false));
             let thread_stop = Arc::clone(&stop);
             let active = Arc::new(AtomicBool::new(false));
@@ -63,6 +65,8 @@ impl DirWatcher {
                 thread_active.store(true, Ordering::Relaxed);
                 let mut buffer = [0u8; 8192];
                 let mut pending_since: Option<Instant> = None;
+                let mut last_sig = network.then(|| dir_signature(&watch_path)).flatten();
+                let mut last_check = Instant::now();
                 let mut watch_valid = true;
                 while watch_valid && !thread_stop.load(Ordering::Relaxed) {
                     let timeout_ms = if pending_since.is_some() { 50 } else { 250 };
@@ -91,6 +95,15 @@ impl DirWatcher {
                         pending_since = None;
                         let _ = sender.try_send(());
                         context.request_repaint();
+                    }
+                    if network && last_check.elapsed() >= Duration::from_secs(2) {
+                        last_check = Instant::now();
+                        let sig = dir_signature(&watch_path);
+                        if sig != last_sig {
+                            last_sig = sig;
+                            let _ = sender.try_send(());
+                            context.request_repaint();
+                        }
                     }
                 }
                 thread_active.store(false, Ordering::Relaxed);
@@ -128,6 +141,32 @@ impl DirWatcher {
         }
         changed
     }
+}
+
+#[cfg(target_os = "linux")]
+fn is_network_mount(path: &Path) -> bool {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+    let Ok(c_path) = CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    let mut stat = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: c_path is NUL-terminated and stat points to valid writable memory.
+    if unsafe { libc::statfs(c_path.as_ptr(), stat.as_mut_ptr()) } != 0 {
+        return false;
+    }
+    // SAFETY: statfs succeeded and initialized `stat`.
+    let fs_type = unsafe { stat.assume_init().f_type } as u64;
+    matches!(
+        fs_type,
+        0xfe53_4d42 | 0xff53_4d42 | 0x6969 | 0x6573_5546
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn dir_signature(path: &Path) -> Option<(Option<std::time::SystemTime>, usize)> {
+    let modified = std::fs::metadata(path).ok().and_then(|m| m.modified().ok());
+    let count = std::fs::read_dir(path).ok()?.count();
+    Some((modified, count))
 }
 
 #[cfg(target_os = "linux")]

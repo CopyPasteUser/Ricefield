@@ -1225,6 +1225,110 @@ fn drop_action(
     }))
 }
 
+fn prune_vanished_transfer_sources(action: Action) -> (Option<Action>, usize) {
+    let is_present =
+        |path: &Path| !matches!(fs::symlink_metadata(path), Err(err) if err.kind() == std::io::ErrorKind::NotFound);
+    match action {
+        Action::Move {
+            sources,
+            destination,
+            conflict,
+        } if sources.len() > 1 => {
+            let orig = sources.len();
+            let kept: Vec<PathBuf> = sources.into_iter().filter(|p| is_present(p)).collect();
+            let vanished = orig - kept.len();
+            if kept.is_empty() {
+                (None, vanished)
+            } else {
+                (
+                    Some(Action::Move {
+                        sources: kept,
+                        destination,
+                        conflict,
+                    }),
+                    vanished,
+                )
+            }
+        }
+        Action::Copy {
+            sources,
+            destination,
+            conflict,
+        } if sources.len() > 1 => {
+            let orig = sources.len();
+            let kept: Vec<PathBuf> = sources.into_iter().filter(|p| is_present(p)).collect();
+            let vanished = orig - kept.len();
+            if kept.is_empty() {
+                (None, vanished)
+            } else {
+                (
+                    Some(Action::Copy {
+                        sources: kept,
+                        destination,
+                        conflict,
+                    }),
+                    vanished,
+                )
+            }
+        }
+        Action::MoveWithRules {
+            sources,
+            destination,
+            conflict,
+            rules,
+        } if sources.len() > 1 && sources.len() == rules.len() => {
+            let orig = sources.len();
+            let (kept_sources, kept_rules): (Vec<PathBuf>, Vec<filesystem::TransferRule>) = sources
+                .into_iter()
+                .zip(rules)
+                .filter(|(p, _)| is_present(p))
+                .unzip();
+            let vanished = orig - kept_sources.len();
+            if kept_sources.is_empty() {
+                (None, vanished)
+            } else {
+                (
+                    Some(Action::MoveWithRules {
+                        sources: kept_sources,
+                        destination,
+                        conflict,
+                        rules: kept_rules,
+                    }),
+                    vanished,
+                )
+            }
+        }
+        Action::CopyWithRules {
+            sources,
+            destination,
+            conflict,
+            rules,
+        } if sources.len() > 1 && sources.len() == rules.len() => {
+            let orig = sources.len();
+            let (kept_sources, kept_rules): (Vec<PathBuf>, Vec<filesystem::TransferRule>) = sources
+                .into_iter()
+                .zip(rules)
+                .filter(|(p, _)| is_present(p))
+                .unzip();
+            let vanished = orig - kept_sources.len();
+            if kept_sources.is_empty() {
+                (None, vanished)
+            } else {
+                (
+                    Some(Action::CopyWithRules {
+                        sources: kept_sources,
+                        destination,
+                        conflict,
+                        rules: kept_rules,
+                    }),
+                    vanished,
+                )
+            }
+        }
+        other => (Some(other), 0),
+    }
+}
+
 fn active_after_swap(active: usize, first: usize, second: usize) -> usize {
     if active == first {
         second
@@ -4937,6 +5041,7 @@ impl Explorer {
             match result {
                 Ok(crate::xdnd::NativeDragOutcome::Dropped) => {
                     self.native_drag = None;
+                    self.refresh_all();
                     self.status = Some(("Dropped into target application".into(), false));
                 }
                 Ok(crate::xdnd::NativeDragOutcome::Cancelled)
@@ -6780,12 +6885,29 @@ impl Explorer {
             ));
             return;
         }
+        let (action, vanished) = prune_vanished_transfer_sources(action);
+        if vanished > 0 {
+            self.refresh_all();
+        }
+        let Some(action) = action else {
+            self.status = Some((
+                format!("Skipped {vanished} vanished item(s); folder refreshed"),
+                true,
+            ));
+            return;
+        };
         match self.operation_queue.enqueue(action) {
             Ok(id) => {
                 if self.busy {
                     self.status = Some((format!("Copy #{id} queued"), false));
                 }
                 self.start_next_operation();
+                if vanished > 0 {
+                    self.status = Some((
+                        format!("Skipped {vanished} vanished item(s); continuing transfer"),
+                        false,
+                    ));
+                }
             }
             Err(error) => {
                 self.status = Some((format!("Cannot queue transfer: {error}"), true));
@@ -16120,7 +16242,8 @@ mod tests {
         TabSnapshot, ViewResult, accept_property_result, active_after_swap, choose_paste_clipboard,
         commit_local_view, drop_action, drop_moves, elapsed_label, marquee_from_list_whitespace,
         needs_drop_targets, next_search_repaint_delay, profile_poll_interval, project_local_view,
-        properties_dialog_limits, read_property_snapshot, recovery_notice_digest,
+        properties_dialog_limits, prune_vanished_transfer_sources, read_property_snapshot,
+        recovery_notice_digest,
         recovery_notice_visible, refresh_interval, remaining_cut_paths, resolve_split_tabs,
         retain_visible_selection, retry_unstarted_items, transfer_progress_details,
     };
@@ -16137,6 +16260,76 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant, SystemTime};
+
+    #[test]
+    fn prune_vanished_transfer_sources_drops_only_missing_entries_and_keeps_rules_aligned() {
+        let root = std::env::temp_dir().join(format!(
+            "ricefield-prune-vanished-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let dst = root.join("dst");
+        fs::create_dir_all(&dst).unwrap();
+        let a = root.join("a.mkv");
+        let b = root.join("b.mkv");
+        let missing = root.join("temp.hls_video.mp4");
+        fs::write(&a, b"a").unwrap();
+        fs::write(&b, b"b").unwrap();
+
+        let (kept, vanished) = prune_vanished_transfer_sources(Action::Move {
+            sources: vec![a.clone(), missing.clone(), b.clone()],
+            destination: dst.clone(),
+            conflict: ConflictPolicy::KeepBoth,
+        });
+        assert_eq!(vanished, 1);
+        match kept {
+            Some(Action::Move { sources, .. }) => assert_eq!(sources, vec![a.clone(), b.clone()]),
+            _ => panic!("expected Move action with surviving sources"),
+        }
+
+        let (kept_all_missing, vanished_all) = prune_vanished_transfer_sources(Action::Move {
+            sources: vec![missing.clone(), root.join("also_missing.mp4")],
+            destination: dst.clone(),
+            conflict: ConflictPolicy::KeepBoth,
+        });
+        assert!(kept_all_missing.is_none());
+        assert_eq!(vanished_all, 2);
+
+        let (kept_rules, vanished_rules) = prune_vanished_transfer_sources(Action::MoveWithRules {
+            sources: vec![a.clone(), missing.clone(), b.clone()],
+            destination: dst.clone(),
+            conflict: ConflictPolicy::KeepBoth,
+            rules: vec![
+                TransferRule::ExactName("first.mkv".into()),
+                TransferRule::Global,
+                TransferRule::ExactName("second.mkv".into()),
+            ],
+        });
+        assert_eq!(vanished_rules, 1);
+        match kept_rules {
+            Some(Action::MoveWithRules { sources, rules, .. }) => {
+                assert_eq!(sources, vec![a.clone(), b]);
+                assert_eq!(
+                    rules,
+                    vec![
+                        TransferRule::ExactName("first.mkv".into()),
+                        TransferRule::ExactName("second.mkv".into()),
+                    ]
+                );
+            }
+            _ => panic!("expected MoveWithRules action with aligned rules"),
+        }
+
+        let (single, vanished_single) = prune_vanished_transfer_sources(Action::Move {
+            sources: vec![missing],
+            destination: dst,
+            conflict: ConflictPolicy::KeepBoth,
+        });
+        assert_eq!(vanished_single, 0);
+        assert!(matches!(single, Some(Action::Move { sources, .. }) if sources.len() == 1));
+
+        let _ = fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn ricebowl_profile_polling_uses_events_with_fallback() {
