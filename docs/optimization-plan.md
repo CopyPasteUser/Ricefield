@@ -132,6 +132,14 @@ Goal: Cut incremental build times and make reviews/maintenance easier — strict
 
 ---
 
+## Completed Results (2026-12-24)
+
+- **Phase 1 & 2 (`07a0563`):** `eventfd` `DirWatcher` (0 local idle wakeups), lazy background-tab refresh (`needs_refresh`), `[profile.fast-release]` (kept unwinding because `catch_unwind` guards image/video decoders), obsolete nested `Ricefield/` clone (19 MB) and `scripts/__pycache__/` removed, parallel 6-thread `metadata_for` on network mounts (> 32 entries), skipped automatic video thumbnails / > 50 MiB images on network mounts, bounded disk thumbnail cache (`64 MiB` / `1,500 PNGs`).
+- **Phase 3:** Extracted `src/app/transfers.rs` (269 LOC) and `src/app/tests.rs` (1,503 LOC), shrinking `src/app.rs` from `17,692` to `15,932` LOC. Full `unicode` feature kept for `regex` because `file_view::tests::filename_regex_handles_unicode_errors_and_pathological_input` requires `\p{Greek}`.
+- **Verification:** `cargo fmt`, `cargo clippy --all-targets -- -D warnings` (0 warnings), full `cargo test` (`588/588` passed after restoring `regex` `unicode`).
+
+---
+
 ## Ready-to-Paste Prompt for Next Session
 
 > Setze Phase 1 (und danach Phase 2) aus `/home/simon/Ricefield/docs/optimization-plan.md` um. Prüfe vorher `git status`, führe nach jeder Phase `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` und `cargo test` aus, baue im Release-Modus, installiere atomar nach `/usr/local/bin/ricefield`, committe mit `[skip ci]` und pushe nach `origin/main`. Vergleiche Binary-Größe, Build-Zeit und Live-PSS/Thread-Anzahl mit der Baseline im Plan.
