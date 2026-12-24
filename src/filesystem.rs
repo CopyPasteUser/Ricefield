@@ -405,32 +405,72 @@ pub fn scan_cancellable(path: &Path, cancelled: &AtomicBool) -> io::Result<Folde
 fn scan_with_metadata(
     path: &Path,
     cancelled: &AtomicBool,
-    metadata_for: impl Fn(&Path) -> io::Result<fs::Metadata>,
+    metadata_for: impl Fn(&Path) -> io::Result<fs::Metadata> + Sync,
 ) -> io::Result<FolderScan> {
     check_scan_cancel(cancelled)?;
-    let mut entries = Vec::new();
+    let mut raw_items = Vec::new();
     let mut unreadable = 0;
     let mut first_error = None;
     for result in fs::read_dir(path)? {
         check_scan_cancel(cancelled)?;
-        let item = match result {
-            Ok(item) => item,
+        match result {
+            Ok(item) => raw_items.push(item),
             Err(error) => {
                 unreadable += 1;
                 first_error.get_or_insert_with(|| error.to_string());
-                continue;
             }
+        }
+    }
+    let metadata_results: Vec<Option<io::Result<fs::Metadata>>> =
+        if crate::dir_watch::is_network_mount(path) && raw_items.len() > 32 {
+            let next_idx = std::sync::atomic::AtomicUsize::new(0);
+            let slots: Vec<std::sync::Mutex<Option<io::Result<fs::Metadata>>>> = (0..raw_items
+                .len())
+                .map(|_| std::sync::Mutex::new(None))
+                .collect();
+            let workers = 6.min(raw_items.len());
+            std::thread::scope(|scope| {
+                for _ in 0..workers {
+                    scope.spawn(|| {
+                        while !cancelled.load(Ordering::Relaxed) {
+                            let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                            let Some(item) = raw_items.get(idx) else {
+                                break;
+                            };
+                            let meta = metadata_for(&item.path());
+                            if let Ok(mut guard) = slots[idx].lock() {
+                                *guard = Some(meta);
+                            }
+                        }
+                    });
+                }
+            });
+            check_scan_cancel(cancelled)?;
+            slots
+                .into_iter()
+                .map(|m| m.into_inner().ok().flatten())
+                .collect()
+        } else {
+            let mut out = Vec::with_capacity(raw_items.len());
+            for item in &raw_items {
+                check_scan_cancel(cancelled)?;
+                out.push(Some(metadata_for(&item.path())));
+            }
+            out
         };
+    let mut entries = Vec::with_capacity(raw_items.len());
+    for (item, meta_opt) in raw_items.into_iter().zip(metadata_results) {
+        check_scan_cancel(cancelled)?;
         let entry_path = item.path();
-        // Metadata is gathered on a worker thread: large/slow folders never freeze the UI.
-        let metadata = match metadata_for(&entry_path) {
-            Ok(metadata) => Some(metadata),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => {
+        let metadata = match meta_opt {
+            Some(Ok(metadata)) => Some(metadata),
+            Some(Err(error)) if error.kind() == io::ErrorKind::NotFound => continue,
+            Some(Err(error)) => {
                 unreadable += 1;
                 first_error.get_or_insert_with(|| format!("{}: {error}", entry_path.display()));
                 None
             }
+            None => continue,
         };
         // Linux dirent often retains the file type even when an underlying
         // FUSE/device mount has stopped answering stat. Keep the entry visible

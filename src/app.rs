@@ -717,6 +717,7 @@ struct Tab {
     content_search: bool,
     search_pending: Option<Instant>,
     scan_cancel: Arc<AtomicBool>,
+    needs_refresh: bool,
 }
 
 impl Tab {
@@ -760,6 +761,7 @@ impl Tab {
             content_search: false,
             search_pending: None,
             scan_cancel: Arc::new(AtomicBool::new(false)),
+            needs_refresh: false,
         }
     }
 
@@ -1226,8 +1228,7 @@ fn drop_action(
 }
 
 fn prune_vanished_transfer_sources(action: Action) -> (Option<Action>, usize) {
-    let is_present =
-        |path: &Path| !matches!(fs::symlink_metadata(path), Err(err) if err.kind() == std::io::ErrorKind::NotFound);
+    let is_present = |path: &Path| !matches!(fs::symlink_metadata(path), Err(err) if err.kind() == std::io::ErrorKind::NotFound);
     match action {
         Action::Move {
             sources,
@@ -3103,6 +3104,10 @@ impl Explorer {
                     }
                 }
                 self.active = index;
+                if self.tabs[index].needs_refresh {
+                    self.tabs[index].needs_refresh = false;
+                    self.scan(index);
+                }
                 self.remember_session();
             }
             TabCommand::Close(index) if index < self.tabs.len() => self.close_tab(index),
@@ -3758,6 +3763,7 @@ impl Explorer {
     fn scan(&mut self, index: usize) {
         let show_hidden = self.config.show_hidden;
         let tab = &mut self.tabs[index];
+        tab.needs_refresh = false;
         let cancel = tab.next_scan_token();
         tab.generation += 1;
         if tab.remote_uri.is_none() && native::is_computer(&tab.path) {
@@ -3869,8 +3875,16 @@ impl Explorer {
     }
 
     fn refresh_all(&mut self) {
+        let split = self.split_indices();
         for index in 0..self.tabs.len() {
-            self.scan(index);
+            let visible =
+                index == self.active || split.is_some_and(|(a, b)| index == a || index == b);
+            if visible {
+                self.tabs[index].needs_refresh = false;
+                self.scan(index);
+            } else {
+                self.tabs[index].needs_refresh = true;
+            }
         }
     }
 
@@ -16243,9 +16257,9 @@ mod tests {
         commit_local_view, drop_action, drop_moves, elapsed_label, marquee_from_list_whitespace,
         needs_drop_targets, next_search_repaint_delay, profile_poll_interval, project_local_view,
         properties_dialog_limits, prune_vanished_transfer_sources, read_property_snapshot,
-        recovery_notice_digest,
-        recovery_notice_visible, refresh_interval, remaining_cut_paths, resolve_split_tabs,
-        retain_visible_selection, retry_unstarted_items, transfer_progress_details,
+        recovery_notice_digest, recovery_notice_visible, refresh_interval, remaining_cut_paths,
+        resolve_split_tabs, retain_visible_selection, retry_unstarted_items,
+        transfer_progress_details,
     };
     use crate::clipboard;
     use crate::config::Config;
@@ -16263,10 +16277,8 @@ mod tests {
 
     #[test]
     fn prune_vanished_transfer_sources_drops_only_missing_entries_and_keeps_rules_aligned() {
-        let root = std::env::temp_dir().join(format!(
-            "ricefield-prune-vanished-{}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("ricefield-prune-vanished-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let dst = root.join("dst");
         fs::create_dir_all(&dst).unwrap();

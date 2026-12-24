@@ -25,6 +25,9 @@ const MAX_PENDING: usize = 48;
 const WORKER_COUNT: usize = 2;
 const MAX_DISK_CACHE_PNG_BYTES: u64 = 256 * 1024;
 const MAX_DISK_CACHE_DIMENSION: u32 = 512;
+const MAX_DISK_CACHE_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_DISK_CACHE_FILES: usize = 1500;
+const MAX_NETWORK_IMAGE_BYTES: u64 = 50 * 1024 * 1024;
 const IDLE_TEXTURE_RETENTION: Duration = Duration::from_secs(5);
 // Decoder threads are expensive to create and retain stack address space.
 // Reuse bounded workers while browsing images, then release them after idle.
@@ -48,9 +51,15 @@ impl Key {
             .and_then(|e| e.to_str())
             .unwrap_or("")
             .to_ascii_lowercase();
-        let supported =
-            entry.kind() == "Image" || ext == "pdf" || preview::video_thumbnail_extension(&ext);
+        let is_video = preview::video_thumbnail_extension(&ext);
+        let is_image = entry.kind() == "Image";
+        let supported = is_image || ext == "pdf" || is_video;
         if !supported {
+            return None;
+        }
+        if crate::dir_watch::is_network_mount(&entry.path)
+            && (is_video || (is_image && entry.size > MAX_NETWORK_IMAGE_BYTES))
+        {
             return None;
         }
         Some(Self {
@@ -190,6 +199,57 @@ fn write_disk_cache(cache_dir: &Path, key: &Key, thumb: &preview::Thumbnail) {
     }
 }
 
+fn prune_disk_cache(dir: &Path, max_bytes: u64, max_files: usize) {
+    let Ok(read_dir) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<(PathBuf, u64, SystemTime)> = Vec::new();
+    let mut total_bytes: u64 = 0;
+    for entry in read_dir.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("png") {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let size = meta.len();
+        let modified = meta.modified().unwrap_or(UNIX_EPOCH);
+        total_bytes = total_bytes.saturating_add(size);
+        files.push((path, size, modified));
+    }
+    if files.len() <= max_files && total_bytes <= max_bytes {
+        return;
+    }
+    files.sort_by_key(|(_, _, modified)| *modified);
+    let mut remaining = files.len();
+    for (path, size, _) in files {
+        if remaining <= max_files && total_bytes <= max_bytes {
+            break;
+        }
+        if fs::remove_file(&path).is_ok() {
+            remaining = remaining.saturating_sub(1);
+            total_bytes = total_bytes.saturating_sub(size);
+        }
+    }
+}
+
+fn spawn_disk_cache_prune_once() {
+    static PRUNE_ONCE: std::sync::Once = std::sync::Once::new();
+    PRUNE_ONCE.call_once(|| {
+        if let Some(dir) = disk_cache_dir() {
+            let _ = thread::Builder::new()
+                .name("ricefield-thumb-prune".into())
+                .spawn(move || {
+                    prune_disk_cache(&dir, MAX_DISK_CACHE_BYTES, MAX_DISK_CACHE_FILES);
+                });
+        }
+    });
+}
+
 fn decode_thumbnail(key: &Key, cache_dir: Option<&Path>) -> Option<preview::Thumbnail> {
     if let Some(dir) = cache_dir
         && let Some(cached) = read_disk_cache(dir, key)
@@ -245,6 +305,7 @@ impl Default for ThumbnailManager {
 
 impl ThumbnailManager {
     fn spawn_worker(&self) -> SyncSender<Key> {
+        spawn_disk_cache_prune_once();
         Self::spawn_worker_with_timeout(self.sender.clone(), IDLE_WORKER_RETENTION)
     }
 
@@ -599,5 +660,32 @@ mod tests {
         assert_eq!(second.rgba, first.rgba);
 
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn prune_disk_cache_evicts_oldest_files_to_stay_within_budget() {
+        let root =
+            std::env::temp_dir().join(format!("ricefield-thumb-prune-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        for i in 0..4 {
+            fs::write(root.join(format!("t{i}.png")), vec![i as u8; 100]).unwrap();
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        prune_disk_cache(&root, 250, 10);
+        let mut names: Vec<_> = fs::read_dir(&root)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names, vec!["t2.png", "t3.png"]);
+
+        prune_disk_cache(&root, 10_000, 1);
+        let remaining: Vec<_> = fs::read_dir(&root)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(remaining, vec!["t3.png"]);
+        let _ = fs::remove_dir_all(&root);
     }
 }

@@ -25,3 +25,8 @@ wayland-backend = { version = "0.3", features = ["client_system"] }
 lto = "thin"
 codegen-units = 1
 strip = true
+
+[profile.fast-release]
+inherits = "release"
+lto = false
+codegen-units = 16
