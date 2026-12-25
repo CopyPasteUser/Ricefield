@@ -1,30 +1,149 @@
-//! Small, explicit locale catalog for shared high-impact file dialogs.
-//! English remains the source language; unsupported locales fall back to it.
+//! Multi-language UI catalog: English is the source; German and Romanian are complete.
+//! French, Spanish, Italian, Portuguese, Dutch and Polish cover core UI labels.
 
-use std::sync::OnceLock;
+use std::sync::{
+    OnceLock,
+    atomic::{AtomicU8, Ordering},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
 enum Language {
-    English,
-    German,
+    English = 0,
+    German = 1,
+    Romanian = 2,
+    French = 3,
+    Spanish = 4,
+    Italian = 5,
+    Portuguese = 6,
+    Dutch = 7,
+    Polish = 8,
 }
 
-fn language_from_environment(get: impl Fn(&str) -> Option<String>) -> Language {
-    for key in ["LC_ALL", "LC_MESSAGES", "LANGUAGE", "LANG"] {
-        if let Some(value) = get(key) {
-            let locale = value.split(':').next().unwrap_or("");
-            if locale == "C" || locale == "POSIX" {
-                return Language::English;
-            }
-            if locale.split(['_', '-', '.']).next() == Some("de") {
-                return Language::German;
-            }
-            if !locale.is_empty() {
-                return Language::English;
-            }
+const LANG_UNSET: u8 = 255;
+static ACTIVE_LANG: AtomicU8 = AtomicU8::new(LANG_UNSET);
+
+impl Language {
+    fn from_u8(code: u8) -> Option<Self> {
+        match code {
+            0 => Some(Self::English),
+            1 => Some(Self::German),
+            2 => Some(Self::Romanian),
+            3 => Some(Self::French),
+            4 => Some(Self::Spanish),
+            5 => Some(Self::Italian),
+            6 => Some(Self::Portuguese),
+            7 => Some(Self::Dutch),
+            8 => Some(Self::Polish),
+            _ => None,
         }
     }
-    Language::English
+
+    fn from_locale(locale: &str) -> Self {
+        let primary = locale.split(':').next().unwrap_or("");
+        let code = primary.split(['_', '-', '.', '@']).next().unwrap_or("");
+        if code.eq_ignore_ascii_case("de") {
+            Self::German
+        } else if code.eq_ignore_ascii_case("ro") {
+            Self::Romanian
+        } else if code.eq_ignore_ascii_case("fr") {
+            Self::French
+        } else if code.eq_ignore_ascii_case("es") {
+            Self::Spanish
+        } else if code.eq_ignore_ascii_case("it") {
+            Self::Italian
+        } else if code.eq_ignore_ascii_case("pt") {
+            Self::Portuguese
+        } else if code.eq_ignore_ascii_case("nl") {
+            Self::Dutch
+        } else if code.eq_ignore_ascii_case("pl") {
+            Self::Polish
+        } else {
+            Self::English
+        }
+    }
+}
+
+/// Safely read `$XDG_CONFIG_HOME/ricebowl/ui-language.json` (rejects symlinks & oversized files).
+pub fn read_ricebowl_ui_language() -> Option<String> {
+    use std::path::PathBuf;
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+    let path = base.join("ricebowl").join("ui-language.json");
+    let meta = std::fs::symlink_metadata(&path).ok()?;
+    if !meta.file_type().is_file() || meta.len() > 1024 {
+        return None;
+    }
+    let text = std::fs::read_to_string(&path).ok()?;
+    if !text.contains("\"version\": 1") && !text.contains("\"version\":1") {
+        return None;
+    }
+    let (_, after) = text.split_once("\"language\"")?;
+    let after = after.trim_start().strip_prefix(':')?.trim_start();
+    let rest = after.strip_prefix('"')?;
+    let (code, _) = rest.split_once('"')?;
+    (code != "auto" && !code.is_empty()).then(|| code.to_owned())
+}
+
+fn resolve_with_prefs(
+    setting: crate::config::Language,
+    get: impl Fn(&str) -> Option<String>,
+    ricebowl_pref: Option<String>,
+) -> Language {
+    use crate::config::Language as Setting;
+    match setting {
+        Setting::English => Language::English,
+        Setting::German => Language::German,
+        Setting::Romanian => Language::Romanian,
+        Setting::French => Language::French,
+        Setting::Spanish => Language::Spanish,
+        Setting::Italian => Language::Italian,
+        Setting::Portuguese => Language::Portuguese,
+        Setting::Dutch => Language::Dutch,
+        Setting::Polish => Language::Polish,
+        Setting::Auto => {
+            for key in ["LC_ALL", "LC_MESSAGES", "LANGUAGE"] {
+                if let Some(value) = get(key).filter(|v| !v.is_empty()) {
+                    return Language::from_locale(&value);
+                }
+            }
+            if let Some(pref) = ricebowl_pref.filter(|v| !v.is_empty() && v != "auto") {
+                return Language::from_locale(&pref);
+            }
+            if let Some(value) = get("LANG").filter(|v| !v.is_empty()) {
+                return Language::from_locale(&value);
+            }
+            Language::English
+        }
+    }
+}
+
+#[cfg(test)]
+fn language_from_environment(get: impl Fn(&str) -> Option<String>) -> Language {
+    resolve_with_prefs(crate::config::Language::Auto, get, None)
+}
+
+/// Update the live UI language immediately (used on startup and from the Language menu).
+pub fn set_language(setting: crate::config::Language) {
+    let resolved = resolve_with_prefs(
+        setting,
+        |key| std::env::var(key).ok(),
+        read_ricebowl_ui_language(),
+    );
+    ACTIVE_LANG.store(resolved as u8, Ordering::Relaxed);
+}
+
+/// Format a menu label for a `Language` variant using native names + `(partly English)`.
+pub fn language_menu_label(setting: crate::config::Language) -> String {
+    if setting == crate::config::Language::Auto {
+        tr("Automatic").to_owned()
+    } else if setting.is_partial() {
+        format!("{} ({})", setting.native_label(), tr("partly English"))
+    } else {
+        setting.native_label().to_owned()
+    }
 }
 
 pub fn tr(source: &'static str) -> &'static str {
@@ -32,8 +151,19 @@ pub fn tr(source: &'static str) -> &'static str {
 }
 
 fn current() -> Language {
-    static LANGUAGE: OnceLock<Language> = OnceLock::new();
-    *LANGUAGE.get_or_init(|| language_from_environment(|key| std::env::var(key).ok()))
+    if cfg!(test) {
+        return Language::English;
+    }
+    if let Some(lang) = Language::from_u8(ACTIVE_LANG.load(Ordering::Relaxed)) {
+        return lang;
+    }
+    let resolved = resolve_with_prefs(
+        crate::config::Language::Auto,
+        |key| std::env::var(key).ok(),
+        read_ricebowl_ui_language(),
+    );
+    ACTIVE_LANG.store(resolved as u8, Ordering::Relaxed);
+    resolved
 }
 
 /// Whether numbers and dates are written the German way.
@@ -41,11 +171,48 @@ pub fn german() -> bool {
     current() == Language::German
 }
 
+fn lookup_map(
+    cell: &'static OnceLock<std::collections::HashMap<&'static str, &'static str>>,
+    table: &'static [(&'static str, &'static str)],
+    source: &'static str,
+) -> &'static str {
+    cell.get_or_init(|| table.iter().copied().collect())
+        .get(source)
+        .copied()
+        .unwrap_or(source)
+}
+
 fn translate(language: Language, source: &'static str) -> &'static str {
-    if language == Language::English {
-        return source;
+    static RO_INDEX: OnceLock<std::collections::HashMap<&'static str, &'static str>> =
+        OnceLock::new();
+    static FR_INDEX: OnceLock<std::collections::HashMap<&'static str, &'static str>> =
+        OnceLock::new();
+    static ES_INDEX: OnceLock<std::collections::HashMap<&'static str, &'static str>> =
+        OnceLock::new();
+    static IT_INDEX: OnceLock<std::collections::HashMap<&'static str, &'static str>> =
+        OnceLock::new();
+    static PT_INDEX: OnceLock<std::collections::HashMap<&'static str, &'static str>> =
+        OnceLock::new();
+    static NL_INDEX: OnceLock<std::collections::HashMap<&'static str, &'static str>> =
+        OnceLock::new();
+    static PL_INDEX: OnceLock<std::collections::HashMap<&'static str, &'static str>> =
+        OnceLock::new();
+
+    match language {
+        Language::English => return source,
+        Language::Romanian => return lookup_map(&RO_INDEX, crate::i18n_ro::ROMANIAN, source),
+        Language::French => return lookup_map(&FR_INDEX, crate::i18n_eu::FRENCH, source),
+        Language::Spanish => return lookup_map(&ES_INDEX, crate::i18n_eu::SPANISH, source),
+        Language::Italian => return lookup_map(&IT_INDEX, crate::i18n_eu::ITALIAN, source),
+        Language::Portuguese => return lookup_map(&PT_INDEX, crate::i18n_eu::PORTUGUESE, source),
+        Language::Dutch => return lookup_map(&NL_INDEX, crate::i18n_eu::DUTCH, source),
+        Language::Polish => return lookup_map(&PL_INDEX, crate::i18n_eu::POLISH, source),
+        Language::German => {}
     }
     match source {
+        "Language" => "Sprache",
+        "Automatic" => "Automatisch",
+        "partly English" => "teilweise Englisch",
         // Open and Save dialog.
         "Multiple files" => "Mehrere Dateien",
         "Filename:" => "Dateiname:",
@@ -916,7 +1083,23 @@ mod tests {
         );
         assert_eq!(
             language_from_environment(|key| (key == "LANG").then(|| "fr_FR".into())),
+            Language::French
+        );
+        assert_eq!(
+            language_from_environment(|key| (key == "LANG").then(|| "ja_JP".into())),
             Language::English
+        );
+        assert_eq!(
+            resolve_with_prefs(crate::config::Language::Auto, |_| None, Some("ro".into())),
+            Language::Romanian
+        );
+        assert_eq!(
+            translate(Language::Romanian, "Cancel"),
+            "Anulează"
+        );
+        assert_eq!(
+            translate(Language::French, "partly English"),
+            "partiellement en anglais"
         );
         assert_eq!(translate(Language::German, "Cancel"), "Abbrechen");
         assert_eq!(translate(Language::English, "Cancel"), "Cancel");

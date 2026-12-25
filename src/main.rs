@@ -20,6 +20,8 @@ mod filesystem;
 mod finder;
 mod folder_tree;
 mod i18n;
+mod i18n_eu;
+mod i18n_ro;
 mod journal;
 mod keyring;
 mod launch;

@@ -598,6 +598,9 @@ impl Explorer {
         menu_sub(ui, look, None, i18n::tr("Appearance"), |ui| {
             self.theme_menu(ui, look)
         });
+        menu_sub(ui, look, None, i18n::tr("Language"), |ui| {
+            self.language_menu(ui, look)
+        });
         if menu_item(ui, look, None, i18n::tr("Keyboard shortcuts"), "F1", true) {
             self.dialog = Some(Dialog::Shortcuts {
                 filter: String::new(),
@@ -618,6 +621,17 @@ impl Explorer {
             let name = Theme::builtin(id).map_or_else(|| (*id).to_owned(), |theme| theme.name);
             if menu_check(ui, look, !follows && self.theme.id == *id, &name) {
                 self.set_theme(&context, id);
+            }
+        }
+    }
+
+    fn language_menu(&mut self, ui: &mut Ui, look: &Look) {
+        for lang in crate::config::Language::ALL {
+            let label = i18n::language_menu_label(lang);
+            if menu_check(ui, look, self.config.language == lang, &label) {
+                self.config.language = lang;
+                i18n::set_language(lang);
+                self.dirty_config = true;
             }
         }
     }

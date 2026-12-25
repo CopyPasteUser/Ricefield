@@ -72,6 +72,7 @@ impl Startup {
     /// (unless the user fixed a look), then the saved look.
     pub fn new(selected: Option<String>, theme_file: Option<PathBuf>) -> Self {
         let config = Config::load();
+        crate::i18n::set_language(config.language);
         let session = (selected.is_none() && theme_file.is_none() && config.follow_rice)
             .then(native::menus::session_profile)
             .flatten();
