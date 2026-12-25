@@ -2450,12 +2450,21 @@ dependencies = [
  "libloading 0.9.0",
  "raw-window-handle",
  "regex",
+ "riceware-core",
  "serde",
  "toml",
  "trash",
  "wayland-backend",
  "wayland-client",
  "zbus",
+]
+
+[[package]]
+name = "riceware-core"
+version = "0.1.0"
+source = "git+https://github.com/CopyPasteUser/riceware-core.git?rev=8ab9a65dda1f2ad02d4f063da6095c93841ca004#8ab9a65dda1f2ad02d4f063da6095c93841ca004"
+dependencies = [
+ "serde",
 ]
 
 [[package]]

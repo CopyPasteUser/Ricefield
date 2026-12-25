@@ -38,53 +38,22 @@ impl Language {
             _ => None,
         }
     }
-
-    fn from_locale(locale: &str) -> Self {
-        let primary = locale.split(':').next().unwrap_or("");
-        let code = primary.split(['_', '-', '.', '@']).next().unwrap_or("");
-        if code.eq_ignore_ascii_case("de") {
-            Self::German
-        } else if code.eq_ignore_ascii_case("ro") {
-            Self::Romanian
-        } else if code.eq_ignore_ascii_case("fr") {
-            Self::French
-        } else if code.eq_ignore_ascii_case("es") {
-            Self::Spanish
-        } else if code.eq_ignore_ascii_case("it") {
-            Self::Italian
-        } else if code.eq_ignore_ascii_case("pt") {
-            Self::Portuguese
-        } else if code.eq_ignore_ascii_case("nl") {
-            Self::Dutch
-        } else if code.eq_ignore_ascii_case("pl") {
-            Self::Polish
-        } else {
-            Self::English
-        }
-    }
 }
 
-/// Safely read `$XDG_CONFIG_HOME/ricebowl/ui-language.json` (rejects symlinks & oversized files).
-pub fn read_ricebowl_ui_language() -> Option<String> {
-    use std::path::PathBuf;
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-    let path = base.join("ricebowl").join("ui-language.json");
-    let meta = std::fs::symlink_metadata(&path).ok()?;
-    if !meta.file_type().is_file() || meta.len() > 1024 {
-        return None;
+use riceware_core::language::{Lang as CoreLang, read_ricebowl_ui_language};
+
+fn from_core(lang: CoreLang) -> Language {
+    match lang {
+        CoreLang::En => Language::English,
+        CoreLang::De => Language::German,
+        CoreLang::Ro => Language::Romanian,
+        CoreLang::Fr => Language::French,
+        CoreLang::Es => Language::Spanish,
+        CoreLang::It => Language::Italian,
+        CoreLang::Pt => Language::Portuguese,
+        CoreLang::Nl => Language::Dutch,
+        CoreLang::Pl => Language::Polish,
     }
-    let text = std::fs::read_to_string(&path).ok()?;
-    if !text.contains("\"version\": 1") && !text.contains("\"version\":1") {
-        return None;
-    }
-    let (_, after) = text.split_once("\"language\"")?;
-    let after = after.trim_start().strip_prefix(':')?.trim_start();
-    let rest = after.strip_prefix('"')?;
-    let (code, _) = rest.split_once('"')?;
-    (code != "auto" && !code.is_empty()).then(|| code.to_owned())
 }
 
 fn resolve_with_prefs(
@@ -92,32 +61,7 @@ fn resolve_with_prefs(
     get: impl Fn(&str) -> Option<String>,
     ricebowl_pref: Option<String>,
 ) -> Language {
-    use crate::config::Language as Setting;
-    match setting {
-        Setting::English => Language::English,
-        Setting::German => Language::German,
-        Setting::Romanian => Language::Romanian,
-        Setting::French => Language::French,
-        Setting::Spanish => Language::Spanish,
-        Setting::Italian => Language::Italian,
-        Setting::Portuguese => Language::Portuguese,
-        Setting::Dutch => Language::Dutch,
-        Setting::Polish => Language::Polish,
-        Setting::Auto => {
-            for key in ["LC_ALL", "LC_MESSAGES", "LANGUAGE"] {
-                if let Some(value) = get(key).filter(|v| !v.is_empty()) {
-                    return Language::from_locale(&value);
-                }
-            }
-            if let Some(pref) = ricebowl_pref.filter(|v| !v.is_empty() && v != "auto") {
-                return Language::from_locale(&pref);
-            }
-            if let Some(value) = get("LANG").filter(|v| !v.is_empty()) {
-                return Language::from_locale(&value);
-            }
-            Language::English
-        }
-    }
+    from_core(CoreLang::resolve_with_prefs(setting, get, ricebowl_pref))
 }
 
 #[cfg(test)]
