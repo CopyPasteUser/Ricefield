@@ -598,6 +598,25 @@ impl Theme {
         }
     }
 
+    /// Overlay a validated `active-theme.toml` custom palette onto this theme.
+    /// Built-in presets (`use_custom_palette == false`) stay completely untouched.
+    pub fn apply_active_theme(&mut self, active: &crate::active_theme::ActiveTheme) {
+        if !active.use_custom_palette {
+            return;
+        }
+        self.palette.chrome = active.palette.surface.clone();
+        self.palette.sidebar = active.palette.surface.clone();
+        self.palette.panel = active.palette.surface_alt.clone();
+        self.palette.background = active.palette.canvas.clone();
+        self.palette.text = active.palette.text.clone();
+        self.palette.muted = active.palette.subtle.clone();
+        self.palette.accent = active.palette.accent.clone();
+        self.palette.selection = active.palette.accent.clone();
+        self.palette.border = active.palette.border.clone();
+        self.metrics.rounding = active.palette.corner_radius;
+        self.native = false;
+    }
+
     pub fn apply(&self, context: &egui::Context) {
         let dark = self.is_dark();
         let mut visuals = if dark {

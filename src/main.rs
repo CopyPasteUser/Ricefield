@@ -1,4 +1,5 @@
 mod active_recipe;
+mod active_theme;
 mod aero;
 mod app;
 mod aqua;

@@ -1969,6 +1969,7 @@ pub struct Explorer {
     theme_last_check: Instant,
     theme_watch_path: Option<PathBuf>,
     theme_watcher: Option<theme_events::Watcher>,
+    active_theme_watcher: Option<crate::active_theme::Watcher>,
     scheme_watcher: Option<crate::system_scheme::Watcher>,
     window_focused: bool,
     theme_reload_sender: Sender<ThemeReloadResult>,
@@ -2273,6 +2274,7 @@ impl Explorer {
             theme_last_check: Instant::now(),
             theme_watch_path: None,
             theme_watcher: None,
+            active_theme_watcher: None,
             scheme_watcher: None,
             window_focused: true,
             theme_reload_sender,
@@ -7257,13 +7259,31 @@ impl Explorer {
             && (self.theme_file.is_none() || self.theme_file == native::menus::session_profile())
     }
 
-    /// Re-read the live rice selection. Called on start-up-adjacent events only
-    /// (window focus gained, desktop colour scheme change), never on a timer.
+    /// Re-read the live rice selection. Called on `active-theme.toml` /
+    /// `.active-recipe` events (0 idle wakeups), focus gain, or scheme change.
     fn follow_active_recipe(&mut self, context: &egui::Context, scheme_changed: bool) {
+        if self.active_theme_watcher.is_none() {
+            self.active_theme_watcher = crate::active_theme::Watcher::start(context.clone());
+        }
+        let fs_changed = self
+            .active_theme_watcher
+            .as_ref()
+            .is_some_and(crate::active_theme::Watcher::take_changed);
         let focused = context.input(|input| input.viewport().focused.unwrap_or(input.focused));
         let gained = focused && !self.window_focused;
         self.window_focused = focused;
-        if !(gained || scheme_changed) || !self.follows_session_profile() {
+        if !(gained || scheme_changed || fs_changed) || !self.follows_session_profile() {
+            return;
+        }
+        if let Some(active) = crate::active_theme::load()
+            && active.use_custom_palette
+            && let Some(base_id) = crate::theme::ricebowl_id(&active.base_theme)
+            && let Some(mut theme) = Theme::builtin(base_id)
+        {
+            theme.apply_active_theme(&active);
+            self.theme = theme;
+            self.theme.apply(context);
+            context.request_repaint();
             return;
         }
         let Some(live) = active_recipe::live_theme_id() else {
