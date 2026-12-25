@@ -1585,16 +1585,54 @@ fn elapsed_label(duration: Duration) -> String {
 
 /// Shared confirmation content for both recoverable Trash and irreversible
 /// Delete, independent of the active rice. Virtualize large selections.
-fn removal_confirmation_paths(ui: &mut egui::Ui, paths: &[PathBuf]) {
-    ui.label("Selected paths:");
-    egui::ScrollArea::vertical()
-        .max_height(156.0)
-        .show_rows(ui, 23.0, paths.len(), |ui, range| {
-            for path in &paths[range] {
-                let full = path.display().to_string();
-                ui.monospace(shorten(&full, 76)).on_hover_text(full);
-            }
-        });
+fn removal_confirmation_paths(ui: &mut egui::Ui, paths: &[PathBuf], theme: &Theme) {
+    ui.label(
+        egui::RichText::new(i18n::tr("Selected paths:"))
+            .size(11.5)
+            .strong()
+            .color(theme.palette.muted()),
+    );
+    shell_components::dialog_inset_card(ui, theme, |ui| {
+        egui::ScrollArea::vertical()
+            .max_height(168.0)
+            .show_rows(ui, 30.0, paths.len(), |ui, range| {
+                for path in &paths[range] {
+                    let full = path.display().to_string();
+                    let name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| full.clone());
+                    let parent = path
+                        .parent()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_default();
+                    let (row, resp) = ui.allocate_exact_size(
+                        egui::vec2(ui.available_width().max(260.0), 28.0),
+                        egui::Sense::hover(),
+                    );
+                    let dot_c = egui::pos2(row.left() + 8.0, row.center().y);
+                    ui.painter().circle_filled(dot_c, 3.0, theme.palette.accent());
+                    let text_pos = egui::pos2(row.left() + 20.0, row.top() + 2.0);
+                    ui.painter().text(
+                        text_pos,
+                        Align2::LEFT_TOP,
+                        shorten(&name, 52),
+                        egui::FontId::proportional(12.5),
+                        theme.palette.text(),
+                    );
+                    if !parent.is_empty() {
+                        ui.painter().text(
+                            egui::pos2(row.left() + 20.0, row.top() + 15.0),
+                            Align2::LEFT_TOP,
+                            shorten(&parent, 64),
+                            egui::FontId::proportional(10.5),
+                            theme.palette.muted(),
+                        );
+                    }
+                    resp.on_hover_text(full);
+                }
+            });
+    });
 }
 
 impl ItemCounts {
@@ -13943,102 +13981,144 @@ impl Explorer {
         if let Some(dialog) = self.dialog.as_mut() {
             match dialog {
                 Dialog::Shortcuts { filter } => {
-                    shell_components::show_dialog(
+                    let closed = shell_components::show_rice_dialog(
                         context,
+                        &self.theme,
+                        "ricefield_dlg_shortcuts",
                         i18n::tr("Keyboard shortcuts"),
+                        shell_components::DialogTone::Accent,
                         true,
-                        Some(540.0),
+                        Some(560.0),
                         |ui| {
-                            let search = ui.add_sized(
-                                [ui.available_width(), 26.0],
-                                egui::TextEdit::singleline(filter)
-                                    .hint_text(i18n::tr("Filter shortcuts…")),
-                            );
-                            if filter.is_empty() && !ui.ctx().egui_wants_keyboard_input() {
-                                search.request_focus();
-                            }
-                            ui.add_space(6.0);
-                            let needle = filter.trim().to_lowercase();
-                            let max_body =
-                                (context.content_rect().height() - 150.0).clamp(160.0, 440.0);
-                            let mut any_match = false;
-                            egui::ScrollArea::vertical()
-                                .max_height(max_body)
-                                .show(ui, |ui| {
-                                    let swapped = native::Skin::of(&self.theme).is_some();
-                                    for (group, rows) in SHORTCUT_GROUPS {
-                                        let group_matches = !needle.is_empty()
-                                            && group.to_lowercase().contains(&needle);
-                                        let matching: Vec<_> = rows
-                                            .iter()
-                                            .filter(|(keys, desc)| {
-                                                needle.is_empty()
-                                                    || group_matches
-                                                    || keys.to_lowercase().contains(&needle)
-                                                    || desc.to_lowercase().contains(&needle)
-                                            })
-                                            .copied()
-                                            .collect();
-                                        if matching.is_empty() {
-                                            continue;
-                                        }
-                                        any_match = true;
-                                        ui.strong(*group);
-                                        egui::Grid::new(("shortcuts-grid", *group))
-                                            .num_columns(2)
-                                            .spacing([20.0, 4.0])
-                                            .striped(true)
-                                            .show(ui, |ui| {
-                                                for (keys, desc) in matching {
-                                                    let keys = match keys {
-                                                        "Ctrl+N" if swapped => "Ctrl+Shift+N",
-                                                        "Ctrl+Shift+N" if swapped => "Ctrl+N",
-                                                        keys => keys,
-                                                    };
-                                                    ui.monospace(keys);
-                                                    ui.label(desc);
-                                                    ui.end_row();
+                            shell_components::dialog_body(ui, &self.theme, |ui| {
+                                shell_components::dialog_hero(
+                                    ui,
+                                    &self.theme,
+                                    shell_components::DialogIcon::Keyboard,
+                                    shell_components::DialogTone::Accent,
+                                    i18n::tr("Keyboard shortcuts"),
+                                    i18n::tr("Filter shortcuts…"),
+                                );
+                                let search = ui.add_sized(
+                                    [ui.available_width(), 28.0],
+                                    egui::TextEdit::singleline(filter)
+                                        .hint_text(i18n::tr("Filter shortcuts…")),
+                                );
+                                if filter.is_empty() && !ui.ctx().egui_wants_keyboard_input() {
+                                    search.request_focus();
+                                }
+                                let needle = filter.trim().to_lowercase();
+                                let max_body =
+                                    (context.content_rect().height() - 230.0).clamp(160.0, 420.0);
+                                let mut any_match = false;
+                                shell_components::dialog_inset_card(ui, &self.theme, |ui| {
+                                    egui::ScrollArea::vertical()
+                                        .max_height(max_body)
+                                        .show(ui, |ui| {
+                                            let swapped = native::Skin::of(&self.theme).is_some();
+                                            for (group, rows) in SHORTCUT_GROUPS {
+                                                let group_matches = !needle.is_empty()
+                                                    && group.to_lowercase().contains(&needle);
+                                                let matching: Vec<_> = rows
+                                                    .iter()
+                                                    .filter(|(keys, desc)| {
+                                                        needle.is_empty()
+                                                            || group_matches
+                                                            || keys.to_lowercase().contains(&needle)
+                                                            || desc.to_lowercase().contains(&needle)
+                                                    })
+                                                    .copied()
+                                                    .collect();
+                                                if matching.is_empty() {
+                                                    continue;
                                                 }
-                                            });
-                                        ui.add_space(6.0);
-                                    }
-                                    if !any_match {
-                                        ui.weak("No matching shortcuts.");
-                                    }
+                                                any_match = true;
+                                                ui.strong(*group);
+                                                egui::Grid::new(("shortcuts-grid", *group))
+                                                    .num_columns(2)
+                                                    .spacing([20.0, 5.0])
+                                                    .striped(true)
+                                                    .show(ui, |ui| {
+                                                        for (keys, desc) in matching {
+                                                            let keys = match keys {
+                                                                "Ctrl+N" if swapped => "Ctrl+Shift+N",
+                                                                "Ctrl+Shift+N" if swapped => "Ctrl+N",
+                                                                keys => keys,
+                                                            };
+                                                            ui.monospace(keys);
+                                                            ui.label(desc);
+                                                            ui.end_row();
+                                                        }
+                                                    });
+                                                ui.add_space(6.0);
+                                            }
+                                            if !any_match {
+                                                ui.weak("No matching shortcuts.");
+                                            }
+                                        });
                                 });
-                            ui.separator();
-                            ui.horizontal(|ui| {
-                                if ui.button(i18n::tr("Close")).clicked() {
+                            });
+                            shell_components::dialog_footer(ui, &self.theme, |ui| {
+                                if shell_components::primary_button(
+                                    ui,
+                                    &self.theme,
+                                    i18n::tr("Close"),
+                                    true,
+                                )
+                                .clicked()
+                                {
                                     dismiss = true;
                                 }
                             });
                         },
                     );
+                    if closed {
+                        dismiss = true;
+                    }
                 }
                 Dialog::ThemeEditor(editor) => {
-                    shell_components::show_dialog(
+                    let closed = shell_components::show_rice_dialog(
                         context,
+                        &self.theme,
+                        "ricefield_dlg_theme_editor",
                         "Customize RiceField",
+                        shell_components::DialogTone::Accent,
                         true,
                         Some(680.0),
                         |ui| {
-                            egui::ScrollArea::vertical()
-                                .max_height((context.content_rect().height() - 90.0).max(240.0))
-                                .show(ui, |ui| theme_editor_outcome = editor.ui(ui));
+                            shell_components::dialog_body(ui, &self.theme, |ui| {
+                                egui::ScrollArea::vertical()
+                                    .max_height((context.content_rect().height() - 140.0).max(240.0))
+                                    .show(ui, |ui| theme_editor_outcome = editor.ui(ui));
+                            });
                         },
                     );
+                    if closed {
+                        dismiss = true;
+                    }
                 }
                 Dialog::OpenWith { path, apps, .. } => {
-                    shell_components::show_dialog(
+                    let closed = shell_components::show_rice_dialog(
                         context,
+                        &self.theme,
+                        "ricefield_dlg_open_with",
                         i18n::tr("Open With"),
+                        shell_components::DialogTone::Accent,
                         true,
-                        Some(500.0),
+                        Some(520.0),
                         |ui| {
-                            ui.label(i18n::template(
-                                "Choose an installed app for {path}",
-                                &[("path", path.display().to_string())],
-                            ));
+                            shell_components::dialog_body(ui, &self.theme, |ui| {
+                                shell_components::dialog_hero(
+                                    ui,
+                                    &self.theme,
+                                    shell_components::DialogIcon::Apps,
+                                    shell_components::DialogTone::Accent,
+                                    i18n::tr("Open With"),
+                                    &i18n::template(
+                                        "Choose an installed app for {path}",
+                                        &[("path", path.display().to_string())],
+                                    ),
+                                );
                             match apps {
                                 None => {
                                     ui.horizontal(|ui| {
@@ -14143,37 +14223,83 @@ impl Explorer {
                                 open_with_portal = Some(path.clone());
                                 dismiss = true;
                             }
-                            if ui.button(i18n::tr("Cancel")).clicked() {
-                                dismiss = true;
-                            }
-                        },
-                    );
-                }
-                Dialog::SelectPattern { pattern } => {
-                    shell_components::show_dialog(
-                        context,
-                        i18n::tr("Select by pattern"),
-                        false,
-                        Some(380.0),
-                        |ui| {
-                            ui.label(i18n::tr("Glob pattern (e.g. *.rs, photo_?.png):"));
-                            let response = ui.add_sized(
-                                [ui.available_width().min(340.0), 28.0],
-                                egui::TextEdit::singleline(pattern),
-                            );
-                            let enter = response.lost_focus()
-                                && ui.input(|input| input.key_pressed(Key::Enter));
-                            ui.horizontal(|ui| {
-                                if ui.button(i18n::tr("Cancel")).clicked() {
-                                    dismiss = true;
-                                }
-                                if ui.button(i18n::tr("Select")).clicked() || enter {
-                                    select_pattern_apply = Some(pattern.clone());
+                            });
+                            shell_components::dialog_footer(ui, &self.theme, |ui| {
+                                if shell_components::secondary_button(
+                                    ui,
+                                    &self.theme,
+                                    i18n::tr("Cancel"),
+                                    true,
+                                )
+                                .clicked()
+                                {
                                     dismiss = true;
                                 }
                             });
                         },
                     );
+                    if closed {
+                        dismiss = true;
+                    }
+                }
+                Dialog::SelectPattern { pattern } => {
+                    let closed = shell_components::show_rice_dialog(
+                        context,
+                        &self.theme,
+                        "ricefield_dlg_pattern",
+                        i18n::tr("Select by pattern"),
+                        shell_components::DialogTone::Accent,
+                        false,
+                        Some(420.0),
+                        |ui| {
+                            let mut enter = false;
+                            shell_components::dialog_body(ui, &self.theme, |ui| {
+                                shell_components::dialog_hero(
+                                    ui,
+                                    &self.theme,
+                                    shell_components::DialogIcon::Apps,
+                                    shell_components::DialogTone::Accent,
+                                    i18n::tr("Select by pattern"),
+                                    i18n::tr("Glob pattern (e.g. *.rs, photo_?.png):"),
+                                );
+                                shell_components::dialog_inset_card(ui, &self.theme, |ui| {
+                                    let response = ui.add_sized(
+                                        [ui.available_width(), 30.0],
+                                        egui::TextEdit::singleline(pattern),
+                                    );
+                                    enter = response.lost_focus()
+                                        && ui.input(|input| input.key_pressed(Key::Enter));
+                                });
+                            });
+                            shell_components::dialog_footer(ui, &self.theme, |ui| {
+                                if shell_components::primary_button(
+                                    ui,
+                                    &self.theme,
+                                    i18n::tr("Select"),
+                                    true,
+                                )
+                                .clicked()
+                                    || enter
+                                {
+                                    select_pattern_apply = Some(pattern.clone());
+                                    dismiss = true;
+                                }
+                                if shell_components::secondary_button(
+                                    ui,
+                                    &self.theme,
+                                    i18n::tr("Cancel"),
+                                    true,
+                                )
+                                .clicked()
+                                {
+                                    dismiss = true;
+                                }
+                            });
+                        },
+                    );
+                    if closed {
+                        dismiss = true;
+                    }
                 }
                 Dialog::TrashBrowser {
                     loading,
@@ -14181,118 +14307,143 @@ impl Explorer {
                     selected,
                     confirm_empty,
                 } => {
-                    shell_components::show_dialog(
+                    let closed = shell_components::show_rice_dialog(
                         context,
+                        &self.theme,
+                        "ricefield_dlg_trash_browser",
                         i18n::tr("Trash"),
+                        shell_components::DialogTone::Neutral,
                         true,
-                        Some(660.0),
+                        Some(680.0),
                         |ui| {
-                            ui.horizontal_wrapped(|ui| {
-                                if ui.button(i18n::tr("Refresh")).clicked() {
-                                    trash_reload = true;
-                                }
-                                if ui
-                                    .add_enabled(
-                                        !selected.is_empty(),
-                                        egui::Button::new(i18n::tr("Restore selected")),
-                                    )
-                                    .clicked()
-                                {
-                                    trash_restore = Some(selected.iter().cloned().collect());
-                                }
-                                if ui
-                                    .add_enabled(
-                                        !selected.is_empty(),
-                                        egui::Button::new(i18n::tr("Delete permanently")),
-                                    )
-                                    .clicked()
-                                {
-                                    trash_purge = Some(selected.iter().cloned().collect());
-                                }
-                                let has_items = entries.as_ref().is_ok_and(|list| !list.is_empty());
-                                if !*confirm_empty {
+                            shell_components::dialog_body(ui, &self.theme, |ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    if ui.button(i18n::tr("Refresh")).clicked() {
+                                        trash_reload = true;
+                                    }
                                     if ui
                                         .add_enabled(
-                                            has_items,
-                                            egui::Button::new(i18n::tr("Empty Trash…")),
+                                            !selected.is_empty(),
+                                            egui::Button::new(i18n::tr("Restore selected")),
                                         )
                                         .clicked()
                                     {
-                                        *confirm_empty = true;
+                                        trash_restore = Some(selected.iter().cloned().collect());
                                     }
-                                } else {
-                                    ui.colored_label(
-                                        Color32::from_rgb(176, 46, 43),
-                                        i18n::tr("Permanently delete everything in Trash?"),
-                                    );
-                                    if ui.button(i18n::tr("Confirm empty")).clicked() {
-                                        trash_empty = true;
-                                        *confirm_empty = false;
+                                    if ui
+                                        .add_enabled(
+                                            !selected.is_empty(),
+                                            egui::Button::new(i18n::tr("Delete permanently")),
+                                        )
+                                        .clicked()
+                                    {
+                                        trash_purge = Some(selected.iter().cloned().collect());
                                     }
-                                    if ui.button(i18n::tr("Cancel")).clicked() {
-                                        *confirm_empty = false;
+                                    let has_items = entries.as_ref().is_ok_and(|list| !list.is_empty());
+                                    if !*confirm_empty {
+                                        if shell_components::danger_button(
+                                            ui,
+                                            &self.theme,
+                                            i18n::tr("Empty Trash…"),
+                                            has_items,
+                                        )
+                                        .clicked()
+                                        {
+                                            *confirm_empty = true;
+                                        }
+                                    } else {
+                                        ui.colored_label(
+                                            Color32::from_rgb(220, 72, 68),
+                                            i18n::tr("Permanently delete everything in Trash?"),
+                                        );
+                                        if shell_components::danger_button(
+                                            ui,
+                                            &self.theme,
+                                            i18n::tr("Confirm empty"),
+                                            true,
+                                        )
+                                        .clicked()
+                                        {
+                                            trash_empty = true;
+                                            *confirm_empty = false;
+                                        }
+                                        if ui.button(i18n::tr("Cancel")).clicked() {
+                                            *confirm_empty = false;
+                                        }
                                     }
+                                });
+                                shell_components::dialog_inset_card(ui, &self.theme, |ui| {
+                                    if *loading {
+                                        ui.horizontal(|ui| {
+                                            ui.spinner();
+                                            ui.label(i18n::tr("Reading Trash…"));
+                                        });
+                                    } else {
+                                        match entries {
+                                            Err(error) => {
+                                                ui.colored_label(Color32::RED, error.as_str());
+                                            }
+                                            Ok(list) if list.is_empty() => {
+                                                ui.label(i18n::tr("Trash is empty."));
+                                            }
+                                            Ok(list) => {
+                                                egui::ScrollArea::vertical().max_height(320.0).show(
+                                                    ui,
+                                                    |ui| {
+                                                        for item in list.iter() {
+                                                            let mut checked = selected.contains(&item.id);
+                                                            ui.horizontal(|ui| {
+                                                                if ui
+                                                                    .checkbox(&mut checked, &item.name)
+                                                                    .changed()
+                                                                {
+                                                                    if checked {
+                                                                        selected.insert(item.id.clone());
+                                                                    } else {
+                                                                        selected.remove(&item.id);
+                                                                    }
+                                                                }
+                                                                ui.small(shorten(
+                                                                    &item
+                                                                        .original_path
+                                                                        .display()
+                                                                        .to_string(),
+                                                                    48,
+                                                                ))
+                                                                .on_hover_text(
+                                                                    item.original_path
+                                                                        .display()
+                                                                        .to_string(),
+                                                                );
+                                                                ui.small(trash_view::format_deleted_time(
+                                                                    item.time_deleted,
+                                                                ));
+                                                            });
+                                                        }
+                                                    },
+                                                );
+                                            }
+                                        }
+                                    }
+                                });
+                            });
+                            shell_components::dialog_footer(ui, &self.theme, |ui| {
+                                if shell_components::secondary_button(
+                                    ui,
+                                    &self.theme,
+                                    i18n::tr("Close"),
+                                    true,
+                                )
+                                .clicked()
+                                {
+                                    dismiss = true;
                                 }
                             });
-                            ui.separator();
-                            if *loading {
-                                ui.horizontal(|ui| {
-                                    ui.spinner();
-                                    ui.label(i18n::tr("Reading Trash…"));
-                                });
-                            } else {
-                                match entries {
-                                    Err(error) => {
-                                        ui.colored_label(Color32::RED, error.as_str());
-                                    }
-                                    Ok(list) if list.is_empty() => {
-                                        ui.label(i18n::tr("Trash is empty."));
-                                    }
-                                    Ok(list) => {
-                                        egui::ScrollArea::vertical().max_height(320.0).show(
-                                            ui,
-                                            |ui| {
-                                                for item in list.iter() {
-                                                    let mut checked = selected.contains(&item.id);
-                                                    ui.horizontal(|ui| {
-                                                        if ui
-                                                            .checkbox(&mut checked, &item.name)
-                                                            .changed()
-                                                        {
-                                                            if checked {
-                                                                selected.insert(item.id.clone());
-                                                            } else {
-                                                                selected.remove(&item.id);
-                                                            }
-                                                        }
-                                                        ui.small(shorten(
-                                                            &item
-                                                                .original_path
-                                                                .display()
-                                                                .to_string(),
-                                                            48,
-                                                        ))
-                                                        .on_hover_text(
-                                                            item.original_path
-                                                                .display()
-                                                                .to_string(),
-                                                        );
-                                                        ui.small(trash_view::format_deleted_time(
-                                                            item.time_deleted,
-                                                        ));
-                                                    });
-                                                }
-                                            },
-                                        );
-                                    }
-                                }
-                            }
-                            ui.separator();
-                            if ui.button(i18n::tr("Close")).clicked() {
-                                dismiss = true;
-                            }
                         },
                     );
+                    if closed {
+                        dismiss = true;
+                    }
                 }
                 Dialog::CustomActions {
                     draft,
@@ -14822,42 +14973,76 @@ impl Explorer {
                     );
                 }
                 Dialog::Name { mode, value } => {
-                    let title = match mode {
-                        NameMode::Folder(_) => i18n::tr("New folder"),
-                        NameMode::File(_) => i18n::tr("New empty file"),
-                        NameMode::Rename(_) => i18n::tr("Rename item"),
-                        NameMode::FromTemplate { .. } => i18n::tr("Create from template"),
+                    let (title, icon) = match mode {
+                        NameMode::Folder(_) => (i18n::tr("New folder"), shell_components::DialogIcon::Folder),
+                        NameMode::File(_) => (i18n::tr("New empty file"), shell_components::DialogIcon::Rename),
+                        NameMode::Rename(_) => (i18n::tr("Rename item"), shell_components::DialogIcon::Rename),
+                        NameMode::FromTemplate { .. } => (i18n::tr("Create from template"), shell_components::DialogIcon::Folder),
                     };
-                    shell_components::show_dialog(context, title, false, None, |ui| {
-                        ui.label(i18n::tr("Name"));
-                        let input = ui.add_sized(
-                            [ui.available_width().min(340.0), 28.0],
-                            egui::TextEdit::singleline(value),
-                        );
-                        let valid = filesystem::valid_name(value);
-                        if !valid {
-                            shell_components::small_error(
-                                ui,
-                                i18n::tr("Enter a name without slashes, or dots alone."),
-                            );
-                        }
-                        ui.horizontal(|ui| {
-                            if ui.button(i18n::tr("Cancel")).clicked() {
-                                dismiss = true;
-                            }
-                            if ui
-                                .add_enabled(valid, egui::Button::new(i18n::tr("Save")))
+                    let closed = shell_components::show_rice_dialog(
+                        context,
+                        &self.theme,
+                        "ricefield_dlg_name",
+                        title,
+                        shell_components::DialogTone::Accent,
+                        false,
+                        Some(430.0),
+                        |ui| {
+                            let valid = filesystem::valid_name(value);
+                            let mut enter = false;
+                            shell_components::dialog_body(ui, &self.theme, |ui| {
+                                shell_components::dialog_hero(
+                                    ui,
+                                    &self.theme,
+                                    icon,
+                                    shell_components::DialogTone::Accent,
+                                    title,
+                                    i18n::tr("Name"),
+                                );
+                                shell_components::dialog_inset_card(ui, &self.theme, |ui| {
+                                    let input = ui.add_sized(
+                                        [ui.available_width(), 30.0],
+                                        egui::TextEdit::singleline(value),
+                                    );
+                                    enter = input.lost_focus()
+                                        && ui.input(|i| i.key_pressed(Key::Enter));
+                                    if !valid {
+                                        shell_components::small_error(
+                                            ui,
+                                            i18n::tr("Enter a name without slashes, or dots alone."),
+                                        );
+                                    }
+                                });
+                            });
+                            shell_components::dialog_footer(ui, &self.theme, |ui| {
+                                if shell_components::primary_button(
+                                    ui,
+                                    &self.theme,
+                                    i18n::tr("Save"),
+                                    valid,
+                                )
                                 .clicked()
-                                || (valid
-                                    && input.lost_focus()
-                                    && ui.input(|i| i.key_pressed(Key::Enter)))
-                            {
-                                let name = value.clone();
-                                action = Some(mode.action(name));
-                                dismiss = true;
-                            }
-                        });
-                    });
+                                    || (valid && enter)
+                                {
+                                    action = Some(mode.action(value.clone()));
+                                    dismiss = true;
+                                }
+                                if shell_components::secondary_button(
+                                    ui,
+                                    &self.theme,
+                                    i18n::tr("Cancel"),
+                                    true,
+                                )
+                                .clicked()
+                                {
+                                    dismiss = true;
+                                }
+                            });
+                        },
+                    );
+                    if closed {
+                        dismiss = true;
+                    }
                 }
                 Dialog::BatchRename {
                     paths,
@@ -14988,63 +15173,116 @@ impl Explorer {
                     );
                 }
                 Dialog::Trash(paths) => {
-                    shell_components::show_dialog(
+                    let closed = shell_components::show_rice_dialog(
                         context,
+                        &self.theme,
+                        "ricefield_dlg_trash",
                         i18n::tr("Move to Trash?"),
+                        shell_components::DialogTone::Warning,
                         false,
-                        None,
+                        Some(460.0),
                         |ui| {
-                            ui.label(i18n::template(
-                                "Move {count} selected item(s) to Trash?",
-                                &[("count", paths.len().to_string())],
-                            ));
-                            ui.label(i18n::tr(
-                                "The items can usually be restored from your desktop Trash.",
-                            ));
-                            removal_confirmation_paths(ui, paths);
-                            ui.horizontal(|ui| {
-                                if ui.button(i18n::tr("Cancel")).clicked() {
-                                    dismiss = true;
-                                }
-                                if ui.button(i18n::tr("Move to Trash")).clicked() {
+                            shell_components::dialog_body(ui, &self.theme, |ui| {
+                                shell_components::dialog_hero(
+                                    ui,
+                                    &self.theme,
+                                    shell_components::DialogIcon::Trash,
+                                    shell_components::DialogTone::Warning,
+                                    &i18n::template(
+                                        "Move {count} selected item(s) to Trash?",
+                                        &[("count", paths.len().to_string())],
+                                    ),
+                                    i18n::tr(
+                                        "The items can usually be restored from your desktop Trash.",
+                                    ),
+                                );
+                                removal_confirmation_paths(ui, paths, &self.theme);
+                            });
+                            shell_components::dialog_footer(ui, &self.theme, |ui| {
+                                if shell_components::danger_button(
+                                    ui,
+                                    &self.theme,
+                                    i18n::tr("Move to Trash"),
+                                    true,
+                                )
+                                .clicked()
+                                {
                                     action = Some(Action::Trash {
                                         paths: paths.clone(),
                                     });
                                     dismiss = true;
                                 }
+                                if shell_components::secondary_button(
+                                    ui,
+                                    &self.theme,
+                                    i18n::tr("Cancel"),
+                                    true,
+                                )
+                                .clicked()
+                                {
+                                    dismiss = true;
+                                }
                             });
                         },
                     );
+                    if closed {
+                        dismiss = true;
+                    }
                 }
                 Dialog::Delete(paths) => {
-                    shell_components::show_dialog(
+                    let closed = shell_components::show_rice_dialog(
                         context,
+                        &self.theme,
+                        "ricefield_dlg_delete",
                         i18n::tr("Permanently delete items?"),
+                        shell_components::DialogTone::Danger,
                         false,
-                        None,
+                        Some(460.0),
                         |ui| {
-                            ui.colored_label(
-                                Color32::RED,
-                                i18n::template(
-                                    "Delete {count} item(s) permanently?",
-                                    &[("count", paths.len().to_string())],
-                                ),
-                            );
-                            ui.label(i18n::tr("This bypasses Trash. There is no undo."));
-                            removal_confirmation_paths(ui, paths);
-                            ui.horizontal(|ui| {
-                                if ui.button(i18n::tr("Cancel")).clicked() {
-                                    dismiss = true;
-                                }
-                                if ui.button(i18n::tr("Delete permanently")).clicked() {
+                            shell_components::dialog_body(ui, &self.theme, |ui| {
+                                shell_components::dialog_hero(
+                                    ui,
+                                    &self.theme,
+                                    shell_components::DialogIcon::Danger,
+                                    shell_components::DialogTone::Danger,
+                                    &i18n::template(
+                                        "Delete {count} item(s) permanently?",
+                                        &[("count", paths.len().to_string())],
+                                    ),
+                                    i18n::tr("This bypasses Trash. There is no undo."),
+                                );
+                                removal_confirmation_paths(ui, paths, &self.theme);
+                            });
+                            shell_components::dialog_footer(ui, &self.theme, |ui| {
+                                if shell_components::danger_button(
+                                    ui,
+                                    &self.theme,
+                                    i18n::tr("Delete permanently"),
+                                    true,
+                                )
+                                .clicked()
+                                {
                                     action = Some(Action::Delete {
                                         paths: paths.clone(),
                                     });
                                     dismiss = true;
                                 }
+                                if shell_components::secondary_button(
+                                    ui,
+                                    &self.theme,
+                                    i18n::tr("Cancel"),
+                                    true,
+                                )
+                                .clicked()
+                                {
+                                    dismiss = true;
+                                }
                             });
                         },
                     );
+                    if closed {
+                        dismiss = true;
+                    }
                 }
                 Dialog::RemoteName {
                     target_uri,
@@ -15056,51 +15294,122 @@ impl Explorer {
                     } else {
                         i18n::tr("New remote folder")
                     };
-                    shell_components::show_dialog(context, title, false, None, |ui| {
-                        ui.small(target_uri.as_str());
-                        let input = ui.text_edit_singleline(value);
-                        input.request_focus();
-                        let submit = input.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                        ui.horizontal(|ui| {
-                            if ui.button(i18n::tr("Cancel")).clicked() {
-                                dismiss = true;
-                            }
+                    let closed = shell_components::show_rice_dialog(
+                        context,
+                        &self.theme,
+                        "ricefield_dlg_remote_name",
+                        title,
+                        shell_components::DialogTone::Accent,
+                        false,
+                        Some(430.0),
+                        |ui| {
+                            let mut submit = false;
+                            shell_components::dialog_body(ui, &self.theme, |ui| {
+                                shell_components::dialog_hero(
+                                    ui,
+                                    &self.theme,
+                                    if *rename {
+                                        shell_components::DialogIcon::Rename
+                                    } else {
+                                        shell_components::DialogIcon::Folder
+                                    },
+                                    shell_components::DialogTone::Accent,
+                                    title,
+                                    target_uri.as_str(),
+                                );
+                                shell_components::dialog_inset_card(ui, &self.theme, |ui| {
+                                    let input = ui.add_sized(
+                                        [ui.available_width(), 30.0],
+                                        egui::TextEdit::singleline(value),
+                                    );
+                                    input.request_focus();
+                                    submit = input.lost_focus()
+                                        && ui.input(|i| i.key_pressed(Key::Enter));
+                                });
+                            });
                             let label = if *rename {
                                 i18n::tr("Rename")
                             } else {
                                 i18n::tr("Create")
                             };
-                            if ui.button(label).clicked() || submit {
-                                let trimmed = value.trim().to_string();
-                                if !trimmed.is_empty() {
+                            let valid = !value.trim().is_empty();
+                            shell_components::dialog_footer(ui, &self.theme, |ui| {
+                                if shell_components::primary_button(ui, &self.theme, label, valid)
+                                    .clicked()
+                                    || (submit && valid)
+                                {
                                     remote_name_commit =
-                                        Some((target_uri.clone(), *rename, trimmed));
+                                        Some((target_uri.clone(), *rename, value.trim().to_string()));
                                     dismiss = true;
                                 }
-                            }
-                        });
-                    });
-                }
-                Dialog::RemoteTrash { uri, label } => {
-                    shell_components::show_dialog(
-                        context,
-                        i18n::tr("Move remote item to Trash?"),
-                        false,
-                        None,
-                        |ui| {
-                            ui.label(label.as_str());
-                            ui.small(uri.as_str());
-                            ui.horizontal(|ui| {
-                                if ui.button(i18n::tr("Cancel")).clicked() {
-                                    dismiss = true;
-                                }
-                                if ui.button(i18n::tr("Move to Trash")).clicked() {
-                                    remote_trash_commit = Some(uri.clone());
+                                if shell_components::secondary_button(
+                                    ui,
+                                    &self.theme,
+                                    i18n::tr("Cancel"),
+                                    true,
+                                )
+                                .clicked()
+                                {
                                     dismiss = true;
                                 }
                             });
                         },
                     );
+                    if closed {
+                        dismiss = true;
+                    }
+                }
+                Dialog::RemoteTrash { uri, label } => {
+                    let closed = shell_components::show_rice_dialog(
+                        context,
+                        &self.theme,
+                        "ricefield_dlg_remote_trash",
+                        i18n::tr("Move remote item to Trash?"),
+                        shell_components::DialogTone::Warning,
+                        false,
+                        Some(450.0),
+                        |ui| {
+                            shell_components::dialog_body(ui, &self.theme, |ui| {
+                                shell_components::dialog_hero(
+                                    ui,
+                                    &self.theme,
+                                    shell_components::DialogIcon::Trash,
+                                    shell_components::DialogTone::Warning,
+                                    i18n::tr("Move remote item to Trash?"),
+                                    label.as_str(),
+                                );
+                                shell_components::dialog_inset_card(ui, &self.theme, |ui| {
+                                    ui.small(uri.as_str());
+                                });
+                            });
+                            shell_components::dialog_footer(ui, &self.theme, |ui| {
+                                if shell_components::danger_button(
+                                    ui,
+                                    &self.theme,
+                                    i18n::tr("Move to Trash"),
+                                    true,
+                                )
+                                .clicked()
+                                {
+                                    remote_trash_commit = Some(uri.clone());
+                                    dismiss = true;
+                                }
+                                if shell_components::secondary_button(
+                                    ui,
+                                    &self.theme,
+                                    i18n::tr("Cancel"),
+                                    true,
+                                )
+                                .clicked()
+                                {
+                                    dismiss = true;
+                                }
+                            });
+                        },
+                    );
+                    if closed {
+                        dismiss = true;
+                    }
                 }
                 Dialog::Properties {
                     path,
@@ -15118,17 +15427,18 @@ impl Explorer {
                 } => {
                     let (max_width, max_height, body_height) =
                         properties_dialog_limits(context.content_rect().size());
-                    egui::Window::new(properties_title(properties_skin, path))
-                        .id(egui::Id::unique("ricefield_properties"))
-                        .collapsible(false)
-                        .resizable(true)
-                        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-                        .default_width(480.0_f32.min(max_width))
-                        .max_width(max_width)
-                        .max_height(max_height)
-                        .show(context, |ui| {
+                    let closed = shell_components::show_rice_dialog(
+                        context,
+                        &self.theme,
+                        "ricefield_properties",
+                        properties_title(properties_skin, path),
+                        shell_components::DialogTone::Accent,
+                        true,
+                        Some(490.0_f32.min(max_width)),
+                        |ui| {
+                            shell_components::dialog_body(ui, &self.theme, |ui| {
                             egui::ScrollArea::vertical()
-                                .max_height(body_height)
+                                .max_height(body_height.min(max_height - 96.0).max(180.0))
                                 .show(ui, |ui| {
                                     if properties_skin.is_some() {
                                         let name = path
@@ -15517,18 +15827,24 @@ impl Explorer {
                                         }
                                     }
                                 });
-                            ui.separator();
-                            let label = if properties_skin.is_some() && !mac_properties { i18n::tr("OK") } else { i18n::tr("Close") };
-                            if ui
-                                .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    ui.add_sized([75.0, 23.0], egui::Button::new(label)).clicked()
-                                })
-                                .inner
-                            {
-                                dismiss = true;
-                            }
+                            });
+                            let label = if properties_skin.is_some() && !mac_properties {
+                                i18n::tr("OK")
+                            } else {
+                                i18n::tr("Close")
+                            };
+                            shell_components::dialog_footer(ui, &self.theme, |ui| {
+                                if shell_components::primary_button(ui, &self.theme, label, true)
+                                    .clicked()
+                                {
+                                    dismiss = true;
+                                }
+                            });
                         },
                     );
+                    if closed {
+                        dismiss = true;
+                    }
                 }
             }
         }

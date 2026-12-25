@@ -717,10 +717,10 @@ struct MenuRow<'a> {
 
 fn menu_row(ui: &mut Ui, look: &Look, row: MenuRow<'_>) -> Response {
     let (height, left, right) = match look.skin {
-        Skin::Ten => (22.0, 32.0, 26.0),
-        Skin::Luna => (19.0, 22.0, 20.0),
-        Skin::Mac => (22.0, 18.0, 16.0),
-        Skin::Phantom => (26.0, 24.0, 22.0),
+        Skin::Ten => (26.0, 34.0, 28.0),
+        Skin::Luna => (23.0, 26.0, 22.0),
+        Skin::Mac => (26.0, 22.0, 18.0),
+        Skin::Phantom => (28.0, 26.0, 24.0),
     };
     let font = if row.strong { look.bold() } else { look.font() };
     let keys = i18n::keys(row.keys);
